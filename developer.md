@@ -30,17 +30,17 @@ the [out-of-checkout smoke test](QUICKSTART.md#verify-the-install-and-read-the-l
 ```text
 local workload file -> bird -> HTTP or HTTPS MCP target
                         |
-                        +-- gRPC CheckIn --> controller roster -- WebSocket --> browser
+                        +-- Protobuf/HTTP CheckIn --> controller roster -- WebSocket --> browser
                         |
                         +-- finished run --> report directory on the bird's host
 ```
 
 | If you are changing... | Start here |
 |---|---|
-| Which processes start or stop | [CLI](src/main.rs) binds the fixture and dashboard. [Bird lifecycle](src/bird.rs) spawns demo children, registers independent birds, and drains their local workloads. |
-| What the test actually sends | [Config](src/config.rs) validates the selected target, its alternatives and the named requests. The [runner](src/runner.rs) owns the virtual users and timing; the [MCP adapter](src/mcp.rs) sends the method and checks its result. A bird is a process, not a virtual user or worker thread. |
-| What a bird sends home | [flock.proto](proto/flock.proto) defines `Telemetry.CheckIn` for the live roster and `CheckCollector.Submit` for a separate, finite conformance campaign. Neither receipt contains a command or target. Optional [OTLP process telemetry](#process-telemetry) uses neither RPC. |
-| What the user sees | The [hub](src/flock.rs) keeps the latest heartbeat per ID. The [dashboard](src/dashboard.rs) serves `GET /api/v1/flock` and `/api/v1/flock/live` (WebSocket). The [flock panel](web/src/flock.tsx) renders selectable birds from those snapshots; [feed.ts](web/src/feed.ts) handles browser reconnection. |
+| Which processes start or stop | [CLI](src/main.rs) starts the native Arty runtime (with Seismograph monitoring disabled), binds the fixture and dashboard, and installs signal handlers. [Bird lifecycle](src/bird.rs) spawns demo children, registers independent birds, and drains their local workloads. |
+| What the test actually sends | [Config](src/config.rs) validates the selected target, its alternatives and the named requests. The [runner](src/runner.rs) owns a dedicated Arty workload runtime (`load.threads` workers), virtual users and timing; the [MCP adapter](src/mcp.rs) sends Streamable HTTP JSON/SSE requests through a minimal Oxidizer `fetch` custom transport (`src/net/http_client.rs`) with no retries, redirects, proxies, cache or payload telemetry. A bird is a process, not a virtual user or worker thread. |
+| What a bird sends home | [flock.proto](proto/flock.proto) defines `Heartbeat`, `CheckSubmission` and `Receipt` messages exchanged as Protobuf over HTTP/1.1 (`POST /starling.flock.v1.Telemetry/CheckIn` and `POST /starling.flock.v1.CheckCollector/Submit`, `content-type: application/x-protobuf`) with mutual TLS on non-loopback listeners. Neither receipt contains a command or target. Optional [OTLP process telemetry](#process-telemetry) uses neither endpoint. |
+| What the user sees | The [hub](src/flock.rs) keeps the latest heartbeat per ID. The [dashboard](src/dashboard.rs) serves `GET /api/v1/flock` and `/api/v1/flock/live` (WebSocket) over Starling's native HTTP/1.1 + WebSocket server (`src/net/http_server.rs`). The [flock panel](web/src/flock.tsx) renders selectable birds from those snapshots; [feed.ts](web/src/feed.ts) handles browser reconnection. |
 | Where results go | The [report writer](src/report.rs) saves the local run. The controller does not collect birds' offline bundles, merge their p95s, or replay the live roster in an export. |
 
 The [protocol selector](README.md#test-an-mcp-protocol-revision) shares the
@@ -67,21 +67,21 @@ contents enter the report. The reported bird ID must be public.
 | `catalog.tools` | If advertised, an uncached first `tools/list` page matches the expected result type; decoded tool input schemas have `type: object`. An empty list is valid. |
 | `catalog.prompts` | If advertised, the server returns a typed first `prompts/list` page. No prompts are expanded. |
 | `catalog.resources` | If advertised, the first `resources/list` page decodes and its resource URIs parse as absolute URIs. Their contents are not read. |
-| `transport.close` | The SDK closed the client transport. This is an operational observation, not proof of server-side cleanup. |
+| `transport.close` | The MCP session client closed its transport (`DELETE` when a session ID was assigned). This is an operational observation, not proof of server-side cleanup. |
 
 For `2026-07-28` the catalog rules also check for the complete result marker
 and presence of both [caching hints](https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/caching).
 Older revisions do not need those fields. This is a **bounded interoperability
 profile**, not a raw JSON Schema validator or official certification. It does
-not check every wire field (the SDK normalizes some values), every page,
+not check every wire field, every page,
 authorization, sampling, notification delivery or the semantics of tool answers.
 `skip` means an optional capability wasn't advertised; `not_run` means startup
 prevented a probe. A timeout, transport failure or otherwise indeterminate
 response is `inconclusive`, not proof that the server broke the specification.
 
-To support a new revision, confirm it in the pinned SDK and published spec,
+To support a new revision, confirm it in the published MCP specification,
 register it with its catalog requirements, implement any changed lifecycle
-or rule, and add positive and counterexample cases to the [wire tests](tests/cli/protocol.rs).
+or rule in [the MCP adapter](src/mcp.rs) and [fixture](src/fixture.rs), and add positive and counterexample cases to the [wire tests](tests/cli/protocol.rs).
 Use stable rule IDs. If evidence semantics or required rules change, version
 the suite and update the worker validator and dashboard decoder together;
 do not reinterpret an old pass. Load metrics and their report schema are separate.
@@ -120,7 +120,7 @@ workers and the collector in distinct network namespaces with mutual TLS.
 
 ### Inspect the roster
 
-Copy the `Dashboard:` URL into `DASHBOARD`, **not** the gRPC address. From
+Copy the `Dashboard:` URL into `DASHBOARD`, **not** the bird telemetry address. From
 a terminal in the dashboard's network namespace:
 
 ```sh
@@ -138,8 +138,8 @@ data: check the controller before diagnosing an individual bird.
 
 ## Connect across machines
 
-Keep the browser dashboard on loopback. Only the **separate gRPC listener**
-needs to be reachable from the workers, on a private interface. The local
+Keep the browser dashboard on loopback. Only the **separate bird telemetry listener**
+(Protobuf over HTTP/1.1) needs to be reachable from the workers, on a private interface. The local
 demo uses plaintext on numeric loopback; a non-loopback listener requires
 mutual TLS. Start independent birds yourself in this mode rather than using
 `--birds`.
@@ -379,7 +379,7 @@ keys; it is not a benchmark of a production target.
 - **A reporting flock is not a distributed scheduler.** Start work on each
   bird; there is no controller-side dispatch or global concurrency budget.
   [Telemetry boundary](docs/adr.d/0002-telemetry-is-not-dispatch.md)
-- **The flock dashboard has no fleet p95.** Its gRPC heartbeat contains a
+- **The flock dashboard has no fleet p95.** Its Protobuf heartbeat contains a
   bird's p95, not its histogram. A separately configured collector can
   aggregate OTLP histograms; that result is not fed back into the dashboard.
   [Measurement boundary](docs/adr.d/0003-percentiles-need-distributions.md)
