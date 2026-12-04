@@ -14,6 +14,7 @@ this directory for choices that a future change might otherwise undo.
 | [0006: Report versioned conformance evidence](0006-versioned-conformance-evidence.md) | Proposed | Rule IDs, revision profiles, verdicts and finite distributed check campaigns |
 | [0007: Scope authentication to the MCP target](0007-target-authentication.md) | Proposed | Future target credentials, HTTPS and keeping secrets out of reports |
 | [0008: Replace Tokio with Oxidizer and native transports](0008-oxidizer-runtime.md) | Proposed | Zero-Tokio runtime and protocol replacement, native transport parity and safe public examples |
+| [0009: Publish Starling to crates.io as `starling-flock`](0009-crates-io-starling-flock.md) | Proposed | Crate naming, `Cargo.toml` package allowlist, embedded dashboard packaging and crates.io release automation |
 
 These are proposals, **not historical approvals**. Each product record links
 to the implementation and a check for the current behavior. A passing test
