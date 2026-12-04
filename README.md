@@ -11,7 +11,7 @@ throughput, latency, and errors in the browser, then reopen the same dashboard
 as an offline HTML report. For compatibility rather than load, run a
 [one-shot or distributed MCP conformance check](#check-mcp-conformance).
 
-[Install and verify the CLI](QUICKSTART.md#install-the-cli) · [Bird quickstart](QUICKSTART.md#launch-the-flock) · [Example YAML](examples/local.yaml) · [Developer guide](developer.md) · [MIT license](LICENSE)
+[Install and verify the CLI](QUICKSTART.md#install-the-cli) · [Bird quickstart](QUICKSTART.md#launch-the-flock) · [Public examples](examples/README.md) · [Developer guide](developer.md) · [MIT license](LICENSE)
 
 [Architecture decisions](docs/adr.d/README.md) · [Changelog](CHANGELOG.md) · [Contributing and pre-commit](CONTRIBUTING.md) · [Test coverage](developer.md#measure-test-coverage) · [Report a security issue](SECURITY.md)
 
@@ -126,10 +126,10 @@ already running, add `--listen 127.0.0.1:0`). Durations are finite, from
 with Ctrl+C or **Stop run** to drain and save a partial report. Reports are
 written at the end, not checkpointed during a run.
 
-To try another server, copy either example to a different filename in
+To try another server, copy an [example](examples/README.md) to a different filename in
 `examples/`, then change the target URL, tools and assertions. You can keep
 separate workloads for as many public or private test services as you need.
-Git ignores these local copies and all reports under `out/`.
+Git ignores local copies outside the public allowlist and all reports under `out/`.
 
 **From the dashboard:** **Download example YAML** is the fixture starter.
 Use **Load YAML** for your own file, or **Paste YAML instead** if your
@@ -197,8 +197,11 @@ the cases between them without repeats. The run finishes after the last
 case drains; the duration is a deadline. An unexecuted case, a mismatch,
 or an MCP error makes the suite fail, even if an aggregate threshold passes.
 
-For example, use the [fixture](examples/local.yaml) and replace its tasks
-with this one to check an actual result, not just the presence of a field:
+For a runnable suite covering `status`, `echo`, Markdown normalization,
+`tools/list`, and `prompts/get` against the built-in fixture, see
+[examples/case-assertions.yaml](examples/case-assertions.yaml). Or use the
+[fixture](examples/local.yaml) and replace its tasks with this one to check an
+actual result, not just the presence of a field:
 
 ```yaml
 tasks:
@@ -328,8 +331,10 @@ endpoint alias names, case titles and assertion labels are public.
 ### Use conformance and performance as deployment gates
 
 The caller deploys the service and publishes artifacts. Starling only
-checks the target and reports a result. Use `starling init deployment.yaml`
-for a [starter](examples/local.yaml), set the target and cases to exercise,
+checks the target and reports a result. Start from
+[examples/performance-gate.yaml](examples/performance-gate.yaml) for a ready-to-run
+fixture gate, or use `starling init deployment.yaml` for a
+[starter](examples/local.yaml), set the target and cases to exercise,
 and enable this optional top-level mapping:
 
 ```yaml

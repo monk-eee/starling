@@ -1,0 +1,66 @@
+# Low-load bounded conformance and performance gate against Starling's built-in fixture.
+#
+# Quick start:
+#   Terminal 1: starling fixture
+#   Terminal 2: starling validate --config examples/performance-gate.yaml
+#               starling check --config examples/performance-gate.yaml --report out/gate-conformance
+#               starling run --config examples/performance-gate.yaml --headless --report out/gate-workload
+#
+# Only test MCP servers you own or have explicit permission to test.
+# Never put credentials, secrets, or private endpoints in shared configs.
+
+run:
+  name: Bounded fixture performance gate
+  duration: 5s
+  seed: 42
+
+target:
+  url: http://127.0.0.1:8081/mcp
+  protocol: "2025-11-25"
+
+# Used by `starling check --config examples/performance-gate.yaml`.
+conformance:
+  revisions:
+    - "2025-11-25"
+    - "2026-07-28"
+
+# Evaluated by `starling run` over completed scheduled requests (excluding setup/discovery).
+# Any rule failure exits nonzero while still saving the report bundle.
+assert:
+  error_rate: "< 0.1%"
+  p95: "< 500ms"
+  p99: "< 1000ms"
+  min_requests: 20
+
+# Write human-readable HTML alongside machine-readable JSON and CI JUnit XML.
+report:
+  formats:
+    - html
+    - json
+    - junit
+
+load:
+  users: 2
+  threads: 2
+  wait: 0
+  timeout: 3s
+
+tasks:
+  - name: echo-sample
+    method: tools/call
+    tool: echo
+    weight: 2
+    arguments:
+      text: "Bounded synthetic check."
+    assert_exists: /content/0/text
+
+  - name: status-check
+    method: tools/call
+    tool: status
+    weight: 1
+    assert_exists: /content/0/text
+
+  - name: tool-catalog
+    method: tools/list
+    weight: 1
+    assert_exists: /tools/0/name

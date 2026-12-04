@@ -38,13 +38,25 @@ def main():
         (repo / "changelog.d").mkdir()
         (repo / "Cargo.toml").write_bytes(b'[package]\nname = "fixture"\nversion = "0.1.0"\nedition = "2024"\n')
         (repo / "src/lib.rs").write_bytes(b"pub const VALUE: u8 = 1;\n")
-        (repo / "examples/local.yaml").write_bytes(b"name: fixture\n")
+        allowlisted_examples = (
+            ("examples/README.md", b"# Public examples\n"),
+            ("examples/local.yaml", b"name: fixture\n"),
+            ("examples/local.toml", b'name = "fixture"\n'),
+            ("examples/case-assertions.yaml", b"name: case-assertions\n"),
+            ("examples/performance-gate.yaml", b"name: performance-gate\n"),
+        )
+        for rel_path, content in allowlisted_examples:
+            (repo / rel_path).write_bytes(content)
         (repo / "changelog.d/report.fixed.md").write_bytes(b"The report opens offline.\n")
         hook = shutil.which("pre-commit")
         runner = [hook] if hook else [sys.executable, "-m", "pre_commit"]
         run(*runner, "validate-config")
         run(*runner, "install")
         run("git", "add", ".")
+        staged = set(run("git", "diff", "--cached", "--name-only").splitlines())
+        missing = [rel_path for rel_path, _ in allowlisted_examples if rel_path not in staged]
+        if missing:
+            raise RuntimeError(f"Allowlisted public examples were not staged: {missing}")
         run("git", "commit", "-qm", "Valid public change")
         base = run("git", "rev-parse", "HEAD")
 
@@ -52,19 +64,31 @@ def main():
         (repo / "assets").mkdir()
         (repo / "assets/source.png").write_bytes(b"\x89PNG\r\n\x1a\n")
         (repo / "examples/personal.yaml").write_bytes(b"name: local-only\n")
+        (repo / "examples/private-fixture.yaml").write_bytes(b"name: private-local\n")
         (repo / "changelog.d/wrong.md").write_bytes(b"Bad fragment name.\n")
         (repo / "note.txt").write_bytes(b"Trailing space \n")
         (repo / "key.txt").write_bytes(b"-----BEGIN " + b"PRIVATE KEY-----\nnot a real key\n")
         run("git", "add", ".")
         run("git", "check-ignore", "--quiet", "assets/source.png")
-        run("git", "add", "--force", "examples/personal.yaml", "assets/source.png")
+        run("git", "check-ignore", "--quiet", "examples/personal.yaml")
+        run("git", "check-ignore", "--quiet", "examples/private-fixture.yaml")
+        run(
+            "git",
+            "add",
+            "--force",
+            "examples/personal.yaml",
+            "examples/private-fixture.yaml",
+            "assets/source.png",
+        )
         # A clean working copy must not disguise the unformatted staged blob.
         working = b"pub const VALUE: u8 = 2;\n"
         (repo / "src/lib.rs").write_bytes(working)
         rejection = run("git", "commit", "-qm", "Invalid change",
                         failures=("staged-diff", "rustfmt", "local-only-paths", "private-key-header", "fragment-name"))
-        if "assets/source.png" not in rejection.replace("\\", "/"):
-            raise RuntimeError("The hook did not flag the force-added source artwork")
+        normalized_rejection = rejection.replace("\\", "/")
+        for blocked in ("assets/source.png", "examples/personal.yaml", "examples/private-fixture.yaml"):
+            if blocked not in normalized_rejection:
+                raise RuntimeError(f"The hook did not flag the force-added path {blocked}")
         if run("git", "rev-parse", "HEAD") != base or (repo / "src/lib.rs").read_bytes() != working:
             raise RuntimeError("The rejected commit changed HEAD or failed to restore unstaged work")
         print("Valid commit accepted; all five checks rejected bad staged files; unstaged work preserved.")

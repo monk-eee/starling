@@ -12,7 +12,14 @@ agent-assisted change, also see [AGENTS.md](AGENTS.md).
 1. Use synthetic input and the local fixture. Never stage private workloads,
    reports, keys, generated web/build output, or source artwork with embedded
    authoring metadata. Use the existing [public bird image](web/src/assets/starling-bird.webp)
-   and the public examples [local.yaml](examples/local.yaml) and [local.toml](examples/local.toml).
+   and the allowlisted public examples listed in [examples/README.md](examples/README.md)
+   ([local.yaml](examples/local.yaml), [local.toml](examples/local.toml),
+   [case-assertions.yaml](examples/case-assertions.yaml), and
+   [performance-gate.yaml](examples/performance-gate.yaml)). Never unignore
+   `examples/` as a whole; any new public example needs matching per-file
+   allowlist entries in both [.gitignore](.gitignore) and
+   [.pre-commit-config.yaml](.pre-commit-config.yaml), verified with
+   `tests/contributor_hooks.py`.
 2. Inspect what will be published, not just what's in your editor:
 
    ```sh

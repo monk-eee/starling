@@ -19,8 +19,8 @@ repos:
       - id: local-only-paths
         name: Keep source artwork, local workloads and generated output out of Git
         language: fail
-        entry: Unstage these local inputs; use the reviewed dashboard artwork and the two public fixture examples.
-        files: '^(assets/|out/|target/|web/(node_modules|dist|test-results)/|examples/(?!local\.(yaml|toml)$)|starling\.(ya?ml|toml)$)'
+        entry: Unstage these local inputs; use the reviewed dashboard artwork and allowlisted public fixture examples (see examples/README.md).
+        files: '^(assets/|out/|target/|web/(node_modules|dist|test-results)/|examples/(?!(README\.md|local\.(yaml|toml)|case-assertions\.yaml|performance-gate\.yaml)$)|starling\.(ya?ml|toml)$)'
 
       - id: private-key-header
         name: Reject PEM private key headers in text files
