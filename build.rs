@@ -7,6 +7,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     println!("cargo:rerun-if-changed=proto/flock.proto");
     let descriptors = protox::compile(["proto/flock.proto"], ["proto"])?;
-    tonic_prost_build::configure().compile_fds(descriptors)?;
+    prost_build::Config::new().compile_fds(descriptors)?;
     Ok(())
 }
