@@ -9,20 +9,24 @@ mod fixture;
 mod flock;
 mod mcp;
 mod metrics;
+mod net;
 mod report;
+mod rt;
 mod runner;
 mod telemetry;
 #[cfg(test)]
 mod tests;
 
-use std::{io::Write as _, net::SocketAddr, path::PathBuf, sync::Arc};
+use std::{future::Future, io::Write as _, net::SocketAddr, path::PathBuf, sync::Arc};
 
 use anyhow::{Context, Result, bail};
+use arty::task::Scheduler;
+use async_net::TcpListener;
 use clap::{Args, Parser, Subcommand};
-use tokio::net::TcpListener;
-use tokio_util::sync::CancellationToken;
+use futures_util::future::{Either, select};
 
 use config::{Config, DEFAULT_PATH, StartOptions, loopback_addr};
+use rt::CancelToken;
 use runner::{Run, Status};
 use telemetry::{Level, Logging, Telemetry};
 
@@ -107,74 +111,16 @@ struct RunOutput {
     report: Option<PathBuf>,
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     let command = Cli::parse().command;
-    // MCP, flock and optional OTLP clients must agree on the process-wide TLS provider.
-    rustls::crypto::ring::default_provider()
-        .install_default()
-        .map_err(|_| anyhow::anyhow!("could not select the Starling TLS provider"))?;
-    let (role, bird) = match &command {
-        Command::Check(args) => ("check", args.id.as_deref()),
-        Command::Collect(_) => ("collector", None),
-        Command::Bird(args) => ("bird", Some(args.id.as_str())),
-        Command::Demo { output, .. } | Command::Run { output, .. } => {
-            (if output.web { "controller" } else { "runner" }, None)
-        }
-        Command::Fixture { .. } => ("fixture", None),
-        Command::Init { .. } | Command::Validate { .. } => ("cli", None),
-    };
-    let logging = Logging::open(role, bird, role != "cli").await?;
-    logging.events.event(Level::Info, "process_started");
-    let result = execute(command, logging.events.clone()).await;
-    if result.is_err() {
-        logging.events.event(Level::Error, "process_failed");
-    } else {
-        logging.events.event(Level::Info, "process_finished");
-    }
-    match (result, logging.shutdown().await) {
-        (Err(command), Err(flush)) => Err(command.context(format!("telemetry: {flush}"))),
-        (result, flushed) => result.and(flushed),
-    }
-}
-
-async fn execute(command: Command, telemetry: Arc<Telemetry>) -> Result<()> {
     match command {
-        Command::Check(args) => args.run().await?,
-        Command::Collect(args) => args.run(shutdown_signal()?).await?,
         Command::Init { file } => {
             config::write_starter(&file)?;
             println!(
                 "Created {}. Set the target and tools, or use `starling fixture` to try the defaults.",
                 file.display()
             );
-        }
-        Command::Bird(args) => args.run(shutdown_signal()?, telemetry).await?,
-        Command::Demo {
-            options,
-            output,
-            birds,
-        } => {
-            let listener = TcpListener::bind(("127.0.0.1", 0))
-                .await
-                .context("binding demo fixture")?;
-            let address = listener.local_addr()?;
-            let cfg = Config::demo(address, options)?;
-            let signal = shutdown_signal()?;
-            if output.stdout.is_none() {
-                println!("Demo fixture: http://{address}/mcp");
-            }
-            fixture::alongside(
-                listener,
-                run_workload(
-                    Run::new(cfg, telemetry),
-                    output,
-                    Some(address),
-                    birds.unwrap_or(0),
-                    signal,
-                ),
-            )
-            .await?;
+            Ok(())
         }
         Command::Validate { config, options } => {
             let cfg = Config::read(&config, options)?;
@@ -206,17 +152,114 @@ async fn execute(command: Command, telemetry: Arc<Telemetry>) -> Result<()> {
                     .collect::<Vec<_>>()
                     .join(", ")
             );
+            Ok(())
+        }
+        command => {
+            // MCP, flock and optional OTLP clients must agree on the process-wide TLS provider.
+            rustls::crypto::ring::default_provider()
+                .install_default()
+                .map_err(|_| anyhow::anyhow!("could not select the Starling TLS provider"))?;
+            let workers = match &command {
+                Command::Demo { output, .. } | Command::Run { output, .. } if output.web => 2,
+                _ => 1,
+            };
+            let runtime = rt::build_runtime("starling", workers)
+                .map_err(|e| anyhow::anyhow!("could not start application runtime: {e}"))?;
+            let outcome = runtime
+                .scheduler()
+                .block_on(
+                    move |cx| async move { async_main(cx.scheduler().clone(), command).await },
+                )
+                .map_err(|e| anyhow::anyhow!("application runtime failed: {e}"));
+            let stopped = runtime
+                .stop()
+                .map_err(|e| anyhow::anyhow!("application runtime shutdown failed: {e}"));
+            match (outcome, stopped) {
+                (Ok(result), Ok(())) => result,
+                (Ok(Err(err)), Err(stop_err)) => Err(err.context(stop_err.to_string())),
+                (Ok(Ok(())), Err(stop_err)) => Err(stop_err),
+                (Err(rt_err), _) => Err(rt_err),
+            }
+        }
+    }
+}
+
+async fn async_main(scheduler: Scheduler, command: Command) -> Result<()> {
+    let (role, bird) = match &command {
+        Command::Check(args) => ("check", args.id.as_deref()),
+        Command::Collect(_) => ("collector", None),
+        Command::Bird(args) => ("bird", Some(args.id.as_str())),
+        Command::Demo { output, .. } | Command::Run { output, .. } => {
+            (if output.web { "controller" } else { "runner" }, None)
+        }
+        Command::Fixture { .. } => ("fixture", None),
+        Command::Init { .. } | Command::Validate { .. } => ("cli", None),
+    };
+    let logging = Logging::open(&scheduler, role, bird, role != "cli").await?;
+    logging.events.event(Level::Info, "process_started");
+    let result = execute(scheduler.clone(), command, logging.events.clone()).await;
+    if result.is_err() {
+        logging.events.event(Level::Error, "process_failed");
+    } else {
+        logging.events.event(Level::Info, "process_finished");
+    }
+    match (result, logging.shutdown(&scheduler).await) {
+        (Err(command), Err(flush)) => Err(command.context(format!("telemetry: {flush}"))),
+        (result, flushed) => result.and(flushed),
+    }
+}
+
+async fn execute(scheduler: Scheduler, command: Command, telemetry: Arc<Telemetry>) -> Result<()> {
+    match command {
+        Command::Check(args) => args.run(scheduler).await?,
+        Command::Collect(args) => args.run(scheduler, shutdown_signal()?).await?,
+        Command::Init { .. } | Command::Validate { .. } => {
+            unreachable!("offline commands return before starting the runtime")
+        }
+        Command::Bird(args) => args.run(scheduler, shutdown_signal()?, telemetry).await?,
+        Command::Demo {
+            options,
+            output,
+            birds,
+        } => {
+            let listener = TcpListener::bind(("127.0.0.1", 0))
+                .await
+                .context("binding demo fixture")?;
+            let address = listener.local_addr()?;
+            let cfg = Config::demo(address, options)?;
+            let signal = shutdown_signal()?;
+            if output.stdout.is_none() {
+                println!("Demo fixture: http://{address}/mcp");
+            }
+            fixture::alongside(
+                scheduler.clone(),
+                listener,
+                run_workload(
+                    scheduler,
+                    Run::new(cfg, telemetry),
+                    output,
+                    Some(address),
+                    birds.unwrap_or(0),
+                    signal,
+                ),
+            )
+            .await?;
         }
         Command::Fixture { listen } => {
             let listener = TcpListener::bind(listen).await.context("binding fixture")?;
             let signal = shutdown_signal()?;
             println!("Fixture: http://{}/mcp", listener.local_addr()?);
-            let done = CancellationToken::new();
-            let server = fixture::serve(listener, done.clone());
-            tokio::pin!(server);
-            tokio::select! {
-                result = &mut server => result?,
-                event = signal => { event?; done.cancel(); server.await?; }
+            let _ = std::io::stdout().flush();
+            let done = CancelToken::new();
+            let server = fixture::serve(scheduler, listener, done.clone());
+            futures_util::pin_mut!(server, signal);
+            match select(server, signal).await {
+                Either::Left((result, _)) => result?,
+                Either::Right((event, server)) => {
+                    event?;
+                    done.cancel();
+                    server.await?;
+                }
             }
         }
         Command::Run {
@@ -225,6 +268,7 @@ async fn execute(command: Command, telemetry: Arc<Telemetry>) -> Result<()> {
             output,
         } => {
             run_workload(
+                scheduler,
                 Run::new(Config::read(&config, options)?, telemetry),
                 output,
                 None,
@@ -241,27 +285,35 @@ fn shutdown_signal() -> Result<impl Future<Output = Result<()>>> {
     // Install Unix handlers before advertising readiness, including when running as PID 1.
     #[cfg(unix)]
     {
-        use tokio::signal::unix::{SignalKind, signal};
-        let mut interrupt = signal(SignalKind::interrupt()).context("listening for SIGINT")?;
-        let mut terminate = signal(SignalKind::terminate()).context("listening for SIGTERM")?;
+        use async_signal::{Signal, Signals};
+        use futures_util::StreamExt;
+        let mut signals =
+            Signals::new([Signal::Int, Signal::Term]).context("listening for SIGINT/SIGTERM")?;
         Ok(async move {
-            tokio::select! {
-                event = interrupt.recv() => event.context("SIGINT listener closed"),
-                event = terminate.recv() => event.context("SIGTERM listener closed"),
-            }
+            signals
+                .next()
+                .await
+                .context("signal listener closed")?
+                .context("receiving termination signal")?;
+            Ok(())
         })
     }
     #[cfg(not(unix))]
     {
-        Ok(async {
-            tokio::signal::ctrl_c()
-                .await
-                .context("listening for Ctrl+C")
+        let (tx, rx) = async_channel::bounded::<()>(1);
+        ctrlc::set_handler(move || {
+            let _ = tx.try_send(());
+        })
+        .context("listening for Ctrl+C")?;
+        Ok(async move {
+            rx.recv().await.context("Ctrl+C listener closed")?;
+            Ok(())
         })
     }
 }
 
 async fn run_workload(
+    scheduler: Scheduler,
     run: Arc<Run>,
     output: RunOutput,
     demo_fixture: Option<SocketAddr>,
@@ -285,22 +337,29 @@ async fn run_workload(
     let dir = report::reserve(output.report)?;
     let (dir, frame) = if let Some(listener) = listener {
         dashboard::serve(
+            scheduler,
             listener,
             run,
-            dir,
-            demo_fixture,
-            output.bird_listen.unwrap_or(([127, 0, 0, 1], 0).into()),
-            birds,
+            dashboard::ServeConfig {
+                dir,
+                demo_fixture,
+                bird_listen: output.bird_listen.unwrap_or(([127, 0, 0, 1], 0).into()),
+                birds,
+            },
             signal,
         )
         .await?
     } else {
         run.start(Default::default())?;
         let execute = run.clone().execute(dir.clone());
-        tokio::pin!(execute);
-        let frame = tokio::select! {
-            result = &mut execute => result?,
-            event = signal => { event?; run.stop(); execute.await? }
+        futures_util::pin_mut!(execute, signal);
+        let frame = match select(execute, signal).await {
+            Either::Left((result, _)) => result?,
+            Either::Right((event, execute)) => {
+                event?;
+                run.stop();
+                execute.await?
+            }
         };
         (dir, frame)
     };

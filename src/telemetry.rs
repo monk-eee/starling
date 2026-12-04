@@ -10,12 +10,12 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use arty::task::Scheduler;
 use serde::Serialize;
-use tokio::sync::oneshot;
 
-use crate::runner::Status;
 #[cfg(feature = "otlp")]
 use crate::{config::Method, metrics::Outcome};
+use crate::{rt, runner::Status};
 
 #[cfg(feature = "otlp")]
 mod otlp;
@@ -73,7 +73,7 @@ pub struct Telemetry {
 
 pub struct Logging {
     pub events: Arc<Telemetry>,
-    drained: Option<oneshot::Receiver<io::Result<()>>>,
+    drained: Option<async_channel::Receiver<io::Result<()>>>,
 }
 
 fn setting(key: &str) -> Result<Option<String>> {
@@ -86,7 +86,13 @@ fn setting(key: &str) -> Result<Option<String>> {
 }
 
 impl Logging {
-    pub async fn open(role: &'static str, bird: Option<&str>, active: bool) -> Result<Self> {
+    pub async fn open(
+        scheduler: &Scheduler,
+        role: &'static str,
+        bird: Option<&str>,
+        active: bool,
+    ) -> Result<Self> {
+        let _ = scheduler;
         let selection = if active {
             setting("STARLING_TELEMETRY")?
         } else {
@@ -121,15 +127,17 @@ impl Logging {
                 .context("OTLP export requires OTEL_EXPORTER_OTLP_ENDPOINT")?;
             let bird = bird.map(str::to_owned);
             Some(Arc::new(
-                tokio::task::spawn_blocking(move || otlp::Export::open(&endpoint, role, bird))
-                    .await??,
+                scheduler
+                    .spawn_blocking(move || otlp::Export::open(&endpoint, role, bird))
+                    .await
+                    .context("OTLP initialization task terminated")??,
             ))
         } else {
             None
         };
         let (stderr, drained) = if local && minimum.is_some() {
             let (send, receive) = mpsc::sync_channel::<Record>(256);
-            let (done, drained) = oneshot::channel();
+            let (done, drained) = async_channel::bounded(1);
             std::thread::Builder::new()
                 .name("starling-stderr".into())
                 .spawn(move || {
@@ -138,7 +146,7 @@ impl Logging {
                         line.push(b'\n');
                         io::stderr().lock().write_all(&line)
                     });
-                    let _ = done.send(result);
+                    let _ = done.send_blocking(result);
                 })
                 .context("starting the structured log writer")?;
             (Some(send), Some(drained))
@@ -159,14 +167,15 @@ impl Logging {
         })
     }
 
-    pub async fn shutdown(self) -> Result<()> {
+    pub async fn shutdown(self, scheduler: &Scheduler) -> Result<()> {
+        let _ = scheduler;
         let dropped = self.events.dropped.load(Ordering::Relaxed);
         #[cfg(feature = "otlp")]
         let export = self.events.export.clone();
         drop(self.events);
         let local = async {
             if let Some(done) = self.drained {
-                tokio::time::timeout(Duration::from_secs(1), done)
+                rt::timeout(Duration::from_secs(1), done.recv())
                     .await
                     .context("timed out draining structured stderr")?
                     .context("structured log writer terminated")?
@@ -179,11 +188,14 @@ impl Logging {
         {
             let remote = async {
                 if let Some(export) = export {
-                    tokio::task::spawn_blocking(move || export.close()).await??;
+                    scheduler
+                        .spawn_blocking(move || export.close())
+                        .await
+                        .context("OTLP shutdown task terminated")??;
                 }
                 Ok::<_, anyhow::Error>(())
             };
-            let (local, remote) = tokio::join!(local, remote);
+            let (local, remote) = futures_util::future::join(local, remote).await;
             local.and(remote)
         }
         #[cfg(not(feature = "otlp"))]

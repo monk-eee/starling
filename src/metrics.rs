@@ -14,6 +14,8 @@ pub enum Outcome {
     ToolError,
     Assertion,
     Timeout,
+    // Retained in the stable Outcome taxonomy for report/telemetry schema compatibility.
+    #[allow(dead_code)]
     Cancelled,
 }
 

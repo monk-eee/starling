@@ -1,12 +1,19 @@
-use std::time::{Duration, SystemTime};
+use std::{
+    fmt,
+    future::Future,
+    pin::Pin,
+    time::{Duration, SystemTime},
+};
 
 use anyhow::{Context as _, Result, ensure};
+use bytes::Bytes;
 use opentelemetry::{
     Context, KeyValue,
     logs::{LogRecord, Logger, LoggerProvider, Severity},
     metrics::{Counter, Histogram, MeterProvider},
     trace::{SpanId, Status as SpanStatus, TraceContextExt, TraceId, Tracer, TracerProvider},
 };
+use opentelemetry_http::{HttpClient, HttpError};
 use opentelemetry_otlp::{
     LogExporter, MetricExporter, Protocol, RetryPolicy, SpanExporter, WithExportConfig,
     WithHttpConfig,
@@ -17,11 +24,49 @@ use opentelemetry_sdk::{
     metrics::SdkMeterProvider,
     trace::{SdkTracer, SdkTracerProvider},
 };
-use reqwest::{blocking::Client, redirect::Policy};
+use ureq::{
+    Agent,
+    tls::{Certificate, RootCerts, TlsConfig, TlsProvider},
+};
 use url::{Host, Url};
 
 use super::{Level, RunTrace, Totals};
-use crate::{config::Method, metrics::Outcome, runner::Status};
+use crate::{config::Method, metrics::Outcome, net::load_native_root_certs, runner::Status};
+
+const MAX_RESPONSE_BODY_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Clone)]
+struct UreqClient(Agent);
+
+impl fmt::Debug for UreqClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("UreqClient")
+    }
+}
+
+impl HttpClient for UreqClient {
+    fn send_bytes<'life0, 'async_trait>(
+        &'life0 self,
+        request: http::Request<Bytes>,
+    ) -> Pin<Box<dyn Future<Output = Result<http::Response<Bytes>, HttpError>> + Send + 'async_trait>>
+    where
+        'life0: 'async_trait,
+        Self: 'async_trait,
+    {
+        let agent = self.0.clone();
+        Box::pin(async move {
+            let (parts, body) = request.into_parts();
+            let req = http::Request::from_parts(parts, body.as_ref());
+            let resp = agent.run(req)?;
+            let (parts, mut resp_body) = resp.into_parts();
+            let data = resp_body
+                .with_config()
+                .limit(MAX_RESPONSE_BODY_BYTES as u64)
+                .read_to_vec()?;
+            Ok(http::Response::from_parts(parts, Bytes::from(data)))
+        })
+    }
+}
 
 pub(super) struct Export {
     logs: SdkLoggerProvider,
@@ -56,16 +101,29 @@ impl Export {
     pub(super) fn open(endpoint: &str, role: &'static str, bird: Option<String>) -> Result<Self> {
         let origin = collector(endpoint)?;
         let timeout = Duration::from_secs(3);
-        let client = Client::builder()
-            .no_proxy()
-            .redirect(Policy::none())
-            .retry(reqwest::retry::never())
-            .timeout(timeout)
-            .build()
-            .map_err(|_| anyhow::anyhow!("could not initialize OTLP HTTP client"))?;
+        let root_certs: Vec<Certificate<'static>> = if origin.scheme() == "https" {
+            load_native_root_certs()
+                .into_iter()
+                .map(|cert| Certificate::from_der(cert.as_ref()).to_owned())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let tls = TlsConfig::builder()
+            .provider(TlsProvider::Rustls)
+            .root_certs(RootCerts::new_with_certs(&root_certs))
+            .build();
+        let config = Agent::config_builder()
+            .proxy(None)
+            .max_redirects(0)
+            .timeout_global(Some(timeout))
+            .http_status_as_error(false)
+            .tls_config(tls)
+            .build();
+        let client = UreqClient(Agent::new_with_config(config));
         fn signal<B: WithExportConfig + WithHttpConfig>(
             builder: B,
-            client: &Client,
+            client: &UreqClient,
             url: Url,
             limit: Duration,
         ) -> B {

@@ -1,5 +1,5 @@
 use std::{
-    future::pending,
+    future::{Future, pending},
     net::SocketAddr,
     path::PathBuf,
     process::Stdio,
@@ -8,28 +8,35 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use arty::task::Scheduler;
+use async_net::TcpListener;
+use async_process::Command;
+use bytesbuf::{BytesView, mem::GlobalPool};
 use clap::Args;
-use tokio::{
-    net::TcpListener,
-    process::Command,
-    task::JoinSet,
-    time::{MissedTickBehavior, interval},
+use fetch::HttpClient;
+use futures_util::{
+    FutureExt,
+    future::{Either, select},
+    stream::{FuturesUnordered, StreamExt},
 };
-use tokio_util::sync::CancellationToken;
-use tonic::{
-    Code,
-    transport::{Channel, ClientTlsConfig, Endpoint},
-};
+use http::header;
+use prost::Message as _;
 use url::{Host, Url};
 
 use crate::{
     config::{Config, Protocol, StartOptions, cli_millis},
     fixture,
     flock::{
-        Credentials, bird_id,
-        rpc::{Heartbeat, telemetry_client::TelemetryClient},
+        CHECK_IN_PATH, Credentials, PROTOBUF_CONTENT_TYPE, RPC_CODE_HEADER, RpcCode, RpcStatus,
+        bird_id,
+        rpc::{Heartbeat, Receipt},
+    },
+    net::{
+        http_client::{ClientOptions, build_fetch_client},
+        mtls_client_config,
     },
     report,
+    rt::{self, CancelToken, Interval},
     runner::Run,
     telemetry::{Level, Telemetry},
 };
@@ -72,33 +79,83 @@ pub struct Bird {
     report_formats: Option<Vec<report::Format>>,
 }
 
-pub(crate) fn channel(home: &Url) -> Result<Channel> {
-    ensure!(
-        home.host().is_some()
-            && home.username().is_empty()
-            && home.password().is_none()
-            && home.path() == "/"
-            && home.query().is_none()
-            && home.fragment().is_none(),
-        "--home must be a telemetry origin without credentials, path, query, or fragment"
-    );
-    let local = matches!(home.host(), Some(Host::Ipv4(ip)) if ip.is_loopback())
-        || matches!(home.host(), Some(Host::Ipv6(ip)) if ip.is_loopback());
-    let endpoint = Endpoint::from_shared(home.origin().ascii_serialization())?
-        .connect_timeout(Duration::from_secs(2))
-        .timeout(Duration::from_secs(2));
-    let endpoint = match (home.scheme(), Credentials::from_env()?) {
-        ("https", Some(c)) => endpoint.tls_config(
-            ClientTlsConfig::new()
-                .ca_certificate(c.ca)
-                .identity(c.identity),
-        )?,
-        ("http", None) if local => endpoint,
-        _ => bail!(
-            "bird telemetry requires HTTPS and mutual TLS (plain HTTP is only allowed on numeric loopback without credentials)"
-        ),
-    };
-    Ok(endpoint.connect_lazy())
+pub(crate) struct FlockClient {
+    origin: String,
+    client: HttpClient,
+    timeout: Duration,
+}
+
+impl FlockClient {
+    pub(crate) fn connect(home: &Url) -> Result<Self> {
+        ensure!(
+            home.host().is_some()
+                && home.username().is_empty()
+                && home.password().is_none()
+                && home.path() == "/"
+                && home.query().is_none()
+                && home.fragment().is_none(),
+            "--home must be a telemetry origin without credentials, path, query, or fragment"
+        );
+        let local = matches!(home.host(), Some(Host::Ipv4(ip)) if ip.is_loopback())
+            || matches!(home.host(), Some(Host::Ipv6(ip)) if ip.is_loopback());
+        let timeout = Duration::from_secs(2);
+        let mut options = match (home.scheme(), Credentials::from_env()?) {
+            ("https", Some(c)) => {
+                let tls = mtls_client_config(&c.ca_pem, &c.cert_pem, &c.key_pem)?;
+                ClientOptions::with_tls(tls, timeout, 4096)
+            }
+            ("http", None) if local => ClientOptions::plaintext(timeout, 4096),
+            _ => bail!(
+                "bird telemetry requires HTTPS and mutual TLS (plain HTTP is only allowed on numeric loopback without credentials)"
+            ),
+        };
+        options.max_error_body_bytes = 1024;
+        Ok(Self {
+            origin: home.origin().ascii_serialization(),
+            client: build_fetch_client(options),
+            timeout,
+        })
+    }
+
+    pub(crate) async fn post_proto(&self, path: &str, body: &[u8]) -> Result<(), RpcStatus> {
+        let url = format!("{}{path}", self.origin);
+        let req = self
+            .client
+            .post(url.as_str())
+            .header(header::CONTENT_TYPE, PROTOBUF_CONTENT_TYPE)
+            .bytes(BytesView::copied_from_slice(body, &GlobalPool::new()));
+        let resp = match rt::timeout(self.timeout, req.fetch()).await {
+            Ok(Ok(resp)) => resp,
+            Ok(Err(_)) => return Err(RpcStatus::unavailable("could not reach telemetry hub")),
+            Err(_) => return Err(RpcStatus::deadline_exceeded("telemetry request timed out")),
+        };
+        let status = resp.status();
+        let code_hdr = resp
+            .headers()
+            .get(RPC_CODE_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let bytes = match rt::timeout(self.timeout, resp.into_body().into_bytes()).await {
+            Ok(Ok(b)) => b.to_bytes(),
+            Ok(Err(_)) => return Err(RpcStatus::unavailable("failed reading telemetry response")),
+            Err(_) => return Err(RpcStatus::deadline_exceeded("telemetry response timed out")),
+        };
+        if status.is_success() {
+            Receipt::decode(bytes.as_ref())
+                .map_err(|_| RpcStatus::new(RpcCode::Internal, "invalid receipt protobuf"))?;
+            return Ok(());
+        }
+        let code = RpcCode::from_str_or_status(code_hdr.as_deref(), status);
+        let msg = String::from_utf8_lossy(&bytes).trim().to_owned();
+        Err(RpcStatus::new(
+            code,
+            if msg.is_empty() {
+                status.to_string()
+            } else {
+                msg
+            },
+        ))
+    }
 }
 
 struct Reporter {
@@ -106,33 +163,33 @@ struct Reporter {
     id: String,
     incarnation: u64,
     sequence: u64,
-    client: TelemetryClient<Channel>,
+    client: FlockClient,
 }
 
 impl Reporter {
-    async fn send(&mut self, run: Option<&Arc<Run>>) -> Result<(), tonic::Status> {
+    async fn send(&mut self, run: Option<&Arc<Run>>) -> Result<(), RpcStatus> {
         self.sequence += 1;
         let frame = run.map(|r| r.snapshot());
         let view = frame.as_ref().map(|f| &f.view);
-        self.client
-            .check_in(Heartbeat {
-                bird_id: self.id.clone(),
-                incarnation: self.incarnation,
-                sequence: self.sequence,
-                pid: std::process::id(),
-                state: view.map_or("idle", |v| v.status.label()).into(),
-                requests: view.map_or(0, |v| v.calls.count),
-                failed: view.map_or(0, |v| v.calls.failed),
-                sessions: view.map_or(0, |v| v.sessions),
-                in_flight: view.map_or(0, |v| v.in_flight),
-                p95_ms: view.and_then(|v| v.calls.p95_ms),
-            })
-            .await?;
-        Ok(())
+        let payload = Heartbeat {
+            bird_id: self.id.clone(),
+            incarnation: self.incarnation,
+            sequence: self.sequence,
+            pid: std::process::id(),
+            state: view.map_or("idle", |v| v.status.label()).into(),
+            requests: view.map_or(0, |v| v.calls.count),
+            failed: view.map_or(0, |v| v.calls.failed),
+            sessions: view.map_or(0, |v| v.sessions),
+            in_flight: view.map_or(0, |v| v.in_flight),
+            p95_ms: view.and_then(|v| v.calls.p95_ms),
+        }
+        .encode_to_vec();
+        self.client.post_proto(CHECK_IN_PATH, &payload).await
     }
 
     async fn observe(
         mut self,
+        scheduler: Scheduler,
         work: Option<(Arc<Run>, PathBuf)>,
         signal: impl Future<Output = Result<()>>,
     ) -> Result<()> {
@@ -146,38 +203,41 @@ impl Reporter {
             run.start(StartOptions::default())?;
         }
         // A slow telemetry acknowledgement must not delay dispatch, draining or persistence.
-        let job = work
-            .as_ref()
-            .map(|(r, dir)| tokio::spawn(r.clone().execute(dir.clone())));
+        let job = work.as_ref().map(|(r, dir)| {
+            let r = r.clone();
+            let dir = dir.clone();
+            scheduler.spawn(move |_| r.execute(dir))
+        });
         let execute = async move {
             match job {
                 Some(task) => task.await.context("bird workload task terminated")?,
                 None => pending().await,
             }
-        };
-        tokio::pin!(execute, signal);
-        let mut tick = interval(Duration::from_secs(1));
-        tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        }
+        .fuse();
+        let signal = signal.fuse();
+        futures_util::pin_mut!(execute, signal);
+        let mut tick = Interval::new(Duration::from_secs(1));
         let mut last_ack = Instant::now();
         let mut lost = false;
         let mut finished = false;
         let result = loop {
-            tokio::select! {
-                event = &mut signal => break event,
-                result = &mut execute, if !finished => {
+            futures_util::select! {
+                event = signal => break event,
+                result = execute => {
                     finished = true;
                     match result.and_then(|frame| crate::finish(&work.as_ref().expect("active workload").1, &frame)) {
                         Ok(()) => tick.reset_immediately(),
                         Err(err) => break Err(err),
                     }
                 }
-                _ = tick.tick() => match self.send(run).await {
+                _ = tick.tick().fuse() => match self.send(run).await {
                     Ok(()) => {
                         if lost { self.telemetry.event(Level::Info, "bird_reconnected"); }
                         lost = false;
                         last_ack = Instant::now();
                     }
-                    Err(err) if matches!(err.code(), Code::Unavailable | Code::DeadlineExceeded | Code::Cancelled)
+                    Err(err) if matches!(err.code(), RpcCode::Unavailable | RpcCode::DeadlineExceeded | RpcCode::Cancelled)
                         && last_ack.elapsed() < Duration::from_secs(30) => {
                         if !lost { self.telemetry.event(Level::Warn, "bird_contact_lost"); }
                         lost = true;
@@ -209,23 +269,29 @@ impl Reporter {
 impl Bird {
     pub async fn run(
         self,
+        scheduler: Scheduler,
         signal: impl Future<Output = Result<()>>,
         telemetry: Arc<Telemetry>,
     ) -> Result<()> {
         let signal = async move {
             if self.supervised {
-                let (send, eof) = tokio::sync::oneshot::channel();
+                let (send, eof) = async_channel::bounded(1);
                 std::thread::Builder::new()
                     .name("supervisor-pipe".into())
                     .spawn(move || {
-                        let _ =
-                            send.send(std::io::Read::read(&mut std::io::stdin(), &mut [0u8; 1]));
+                        let _ = send.send_blocking(std::io::Read::read(
+                            &mut std::io::stdin(),
+                            &mut [0u8; 1],
+                        ));
                     })
                     .context("watching the parent process")?;
-                tokio::select! {
-                    res = signal => res,
-                    res = eof => {
-                        ensure!(res?? == 0, "unexpected supervisor input"); Ok(())
+                let recv = eof.recv();
+                futures_util::pin_mut!(signal, recv);
+                match select(signal, recv).await {
+                    Either::Left((res, _)) => res,
+                    Either::Right((res, _)) => {
+                        ensure!(res?? == 0, "unexpected supervisor input");
+                        Ok(())
                     }
                 }
             } else {
@@ -243,7 +309,7 @@ impl Bird {
         );
         let reporter = Reporter {
             telemetry: telemetry.clone(),
-            client: TelemetryClient::new(channel(&self.home)?),
+            client: FlockClient::connect(&self.home)?,
             id: self.id,
             incarnation: fastrand::u64(1..=u64::MAX),
             sequence: 0,
@@ -263,7 +329,12 @@ impl Bird {
                 },
             )?;
             let job = (Run::new(cfg, telemetry), report::reserve(self.report)?);
-            fixture::alongside(listener, reporter.observe(Some(job), signal)).await
+            fixture::alongside(
+                scheduler.clone(),
+                listener,
+                reporter.observe(scheduler, Some(job), signal),
+            )
+            .await
         } else {
             let job = self
                 .config
@@ -286,20 +357,24 @@ impl Bird {
                     ))
                 })
                 .transpose()?;
-            reporter.observe(job, signal).await
+            reporter.observe(scheduler, job, signal).await
         }
     }
 }
 
+pub type DemoChildren =
+    FuturesUnordered<arty::task::JoinHandle<std::io::Result<std::process::ExitStatus>>>;
+
 pub fn spawn_demos(
+    scheduler: &Scheduler,
     count: u8,
     home: &str,
     address: SocketAddr,
     report_dir: &std::path::Path,
     config: &Config,
-    stop: CancellationToken,
-) -> Result<JoinSet<std::io::Result<std::process::ExitStatus>>> {
-    let mut children = JoinSet::new();
+    stop: CancelToken,
+) -> Result<DemoChildren> {
+    let children = FuturesUnordered::new();
     if count == 0 {
         return Ok(children);
     }
@@ -340,38 +415,62 @@ pub fn spawn_demos(
             .context("starting a demo bird")?;
         let pipe = child.stdin.take().expect("piped bird stdin");
         let stop = stop.clone();
-        children.spawn(async move {
-            tokio::select! {
-                res = child.wait() => res,
-                _ = stop.cancelled() => {
+        children.push(scheduler.spawn(move |_| async move {
+            let outcome = {
+                let wait = child.status();
+                let stopped = stop.cancelled();
+                futures_util::pin_mut!(wait, stopped);
+                match select(wait, stopped).await {
+                    Either::Left((res, _)) => Some(res),
+                    Either::Right(((), _)) => None,
+                }
+            };
+            match outcome {
+                Some(res) => res,
+                None => {
                     drop(pipe);
-                    match tokio::time::timeout(Duration::from_secs(10), child.wait()).await {
+                    match rt::timeout(Duration::from_secs(10), child.status()).await {
                         Ok(res) => res,
-                        Err(_) => { child.kill().await?; child.wait().await }
+                        Err(_) => {
+                            let _ = child.kill();
+                            child.status().await
+                        }
                     }
                 }
             }
-        });
+        }));
     }
     Ok(children)
 }
 
-pub async fn supervise(
-    mut children: JoinSet<std::io::Result<std::process::ExitStatus>>,
-    stop: CancellationToken,
-    telemetry: Arc<Telemetry>,
-) {
+pub async fn supervise(mut children: DemoChildren, stop: CancelToken, telemetry: Arc<Telemetry>) {
     loop {
-        tokio::select! {
-            _ = stop.cancelled() => {
-                while let Some(res) = children.join_next().await {
-                    if !matches!(res, Ok(Ok(s)) if s.success()) { telemetry.event(Level::Error, "demo_bird_shutdown_failed"); }
+        if children.is_empty() {
+            stop.cancelled().await;
+            return;
+        }
+        let next = {
+            let cancelled = stop.cancelled();
+            let done = children.next();
+            futures_util::pin_mut!(cancelled, done);
+            match select(cancelled, done).await {
+                Either::Left(((), _)) => None,
+                Either::Right((item, _)) => Some(item),
+            }
+        };
+        match next {
+            None => {
+                while let Some(res) = children.next().await {
+                    if !matches!(res, Ok(Ok(s)) if s.success()) {
+                        telemetry.event(Level::Error, "demo_bird_shutdown_failed");
+                    }
                 }
                 return;
             }
-            Some(_) = children.join_next(), if !children.is_empty() => {
+            Some(Some(_)) => {
                 telemetry.event(Level::Warn, "demo_bird_unexpected_exit");
             }
+            Some(None) => (),
         }
     }
 }

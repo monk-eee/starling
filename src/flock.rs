@@ -1,41 +1,177 @@
 use std::{
     collections::BTreeMap,
-    env, fs,
+    env, fmt, fs,
     net::SocketAddr,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, ensure};
-use axum::{
-    Json, Router,
-    extract::{
-        State,
-        ws::{Message, WebSocket, WebSocketUpgrade},
-    },
-    response::Response,
-    routing::get,
+use arty::task::Scheduler;
+use async_net::TcpListener;
+use async_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
+use futures_util::{
+    FutureExt, StreamExt,
+    future::{Either, select},
 };
+use http::{Method, StatusCode, header};
+use prost::Message as _;
+use rustls::ServerConfig;
 use serde::Serialize;
-use tokio::net::TcpListener;
-use tokio_stream::wrappers::TcpListenerStream;
-use tokio_util::sync::CancellationToken;
-use tonic::{
-    Request, Response as RpcResponse, Status,
-    transport::{Certificate, Identity, Server, ServerTlsConfig},
+
+use crate::{
+    net::{
+        http_server::{self, HttpReq, HttpResp, ServerOptions, WsSocket},
+        mtls_server_config,
+    },
+    rt::{self, CancelToken, Interval},
 };
 
 pub mod rpc {
-    tonic::include_proto!("starling.flock.v1");
+    include!(concat!(env!("OUT_DIR"), "/starling.flock.v1.rs"));
 }
-use rpc::{
-    Heartbeat, Receipt,
-    telemetry_server::{Telemetry, TelemetryServer},
-};
+use rpc::{CheckSubmission, Heartbeat, Receipt};
+
+pub const CHECK_IN_PATH: &str = "/starling.flock.v1.Telemetry/CheckIn";
+pub const SUBMIT_PATH: &str = "/starling.flock.v1.CheckCollector/Submit";
+pub const PROTOBUF_CONTENT_TYPE: &str = "application/x-protobuf";
+pub const RPC_CODE_HEADER: &str = "x-starling-rpc-code";
 
 pub const STALE: Duration = Duration::from_secs(5);
 const RETAIN: Duration = Duration::from_secs(300);
 const MAX_BIRDS: usize = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RpcCode {
+    InvalidArgument,
+    DeadlineExceeded,
+    AlreadyExists,
+    PermissionDenied,
+    ResourceExhausted,
+    FailedPrecondition,
+    Unavailable,
+    Cancelled,
+    Internal,
+}
+
+impl RpcCode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::InvalidArgument => "invalid_argument",
+            Self::DeadlineExceeded => "deadline_exceeded",
+            Self::AlreadyExists => "already_exists",
+            Self::PermissionDenied => "permission_denied",
+            Self::ResourceExhausted => "resource_exhausted",
+            Self::FailedPrecondition => "failed_precondition",
+            Self::Unavailable => "unavailable",
+            Self::Cancelled => "cancelled",
+            Self::Internal => "internal",
+        }
+    }
+
+    pub fn from_str_or_status(header_code: Option<&str>, status: StatusCode) -> Self {
+        if let Some(code) = header_code {
+            match code {
+                "invalid_argument" => return Self::InvalidArgument,
+                "deadline_exceeded" => return Self::DeadlineExceeded,
+                "already_exists" => return Self::AlreadyExists,
+                "permission_denied" => return Self::PermissionDenied,
+                "resource_exhausted" => return Self::ResourceExhausted,
+                "failed_precondition" => return Self::FailedPrecondition,
+                "unavailable" => return Self::Unavailable,
+                "cancelled" => return Self::Cancelled,
+                "internal" => return Self::Internal,
+                _ => {}
+            }
+        }
+        match status {
+            StatusCode::BAD_REQUEST | StatusCode::PAYLOAD_TOO_LARGE => Self::InvalidArgument,
+            StatusCode::FORBIDDEN => Self::PermissionDenied,
+            StatusCode::CONFLICT => Self::AlreadyExists,
+            StatusCode::PRECONDITION_FAILED => Self::FailedPrecondition,
+            StatusCode::TOO_MANY_REQUESTS => Self::ResourceExhausted,
+            StatusCode::GATEWAY_TIMEOUT | StatusCode::REQUEST_TIMEOUT => Self::DeadlineExceeded,
+            StatusCode::SERVICE_UNAVAILABLE => Self::Unavailable,
+            _ => Self::Internal,
+        }
+    }
+
+    pub fn http_status(self) -> StatusCode {
+        match self {
+            Self::InvalidArgument => StatusCode::BAD_REQUEST,
+            Self::DeadlineExceeded => StatusCode::GATEWAY_TIMEOUT,
+            Self::AlreadyExists => StatusCode::CONFLICT,
+            Self::PermissionDenied => StatusCode::FORBIDDEN,
+            Self::ResourceExhausted => StatusCode::TOO_MANY_REQUESTS,
+            Self::FailedPrecondition => StatusCode::PRECONDITION_FAILED,
+            Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Cancelled => StatusCode::REQUEST_TIMEOUT,
+            Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct RpcStatus {
+    code: RpcCode,
+    message: String,
+}
+
+impl RpcStatus {
+    pub fn new(code: RpcCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+
+    pub fn invalid_argument(msg: impl Into<String>) -> Self {
+        Self::new(RpcCode::InvalidArgument, msg)
+    }
+
+    pub fn already_exists(msg: impl Into<String>) -> Self {
+        Self::new(RpcCode::AlreadyExists, msg)
+    }
+
+    pub fn permission_denied(msg: impl Into<String>) -> Self {
+        Self::new(RpcCode::PermissionDenied, msg)
+    }
+
+    pub fn resource_exhausted(msg: impl Into<String>) -> Self {
+        Self::new(RpcCode::ResourceExhausted, msg)
+    }
+
+    pub fn failed_precondition(msg: impl Into<String>) -> Self {
+        Self::new(RpcCode::FailedPrecondition, msg)
+    }
+
+    pub fn unavailable(msg: impl Into<String>) -> Self {
+        Self::new(RpcCode::Unavailable, msg)
+    }
+
+    pub fn deadline_exceeded(msg: impl Into<String>) -> Self {
+        Self::new(RpcCode::DeadlineExceeded, msg)
+    }
+
+    pub fn code(&self) -> RpcCode {
+        self.code
+    }
+
+    pub fn into_response(self) -> HttpResp {
+        HttpResp::text(self.code.http_status(), self.message).with_header(
+            http::HeaderName::from_static(RPC_CODE_HEADER),
+            http::HeaderValue::from_static(self.code.as_str()),
+        )
+    }
+}
+
+impl fmt::Display for RpcStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.code.as_str(), self.message)
+    }
+}
+
+impl std::error::Error for RpcStatus {}
 
 pub fn bird_id(value: &str) -> Result<String, String> {
     if (1..=32).contains(&value.len())
@@ -50,8 +186,9 @@ pub fn bird_id(value: &str) -> Result<String, String> {
 }
 
 pub struct Credentials {
-    pub ca: Certificate,
-    pub identity: Identity,
+    pub ca_pem: Vec<u8>,
+    pub cert_pem: Vec<u8>,
+    pub key_pem: Vec<u8>,
 }
 
 impl Credentials {
@@ -63,11 +200,9 @@ impl Credentials {
         ) {
             (None, None, None) => Ok(None),
             (Some(ca), Some(cert), Some(key)) => Ok(Some(Self {
-                ca: Certificate::from_pem(fs::read(ca).context("reading flock CA")?),
-                identity: Identity::from_pem(
-                    fs::read(cert).context("reading flock certificate")?,
-                    fs::read(key).context("reading flock private key")?,
-                ),
+                ca_pem: fs::read(ca).context("reading flock CA")?,
+                cert_pem: fs::read(cert).context("reading flock certificate")?,
+                key_pem: fs::read(key).context("reading flock private key")?,
             })),
             _ => anyhow::bail!(
                 "set STARLING_FLOCK_CA, STARLING_FLOCK_CERT and STARLING_FLOCK_KEY together"
@@ -100,8 +235,8 @@ struct BirdView {
 }
 
 impl Flock {
-    fn record(&self, pulse: Heartbeat, now: Instant) -> Result<(), Status> {
-        bird_id(&pulse.bird_id).map_err(Status::invalid_argument)?;
+    fn record(&self, pulse: Heartbeat, now: Instant) -> Result<(), RpcStatus> {
+        bird_id(&pulse.bird_id).map_err(RpcStatus::invalid_argument)?;
         if pulse.incarnation == 0
             || pulse.sequence == 0
             || pulse.pid == 0
@@ -113,9 +248,9 @@ impl Flock {
             || pulse.requests > (1 << 53) - 1
             || pulse.p95_ms.is_some_and(|p| !p.is_finite() || p < 0.0)
         {
-            return Err(Status::invalid_argument("invalid heartbeat"));
+            return Err(RpcStatus::invalid_argument("invalid heartbeat"));
         }
-        let mut birds = self.0.lock().unwrap();
+        let mut birds = self.0.lock().unwrap_or_else(|e| e.into_inner());
         birds.retain(|_, seen| now.duration_since(seen.at) < RETAIN);
         if let Some(seen) = birds.get(&pulse.bird_id) {
             if seen.pulse.incarnation == pulse.incarnation {
@@ -124,13 +259,13 @@ impl Flock {
                     return Ok(());
                 }
                 if pulse.requests < seen.pulse.requests || pulse.failed < seen.pulse.failed {
-                    return Err(Status::invalid_argument("counters went backwards"));
+                    return Err(RpcStatus::invalid_argument("counters went backwards"));
                 }
             } else if now.duration_since(seen.at) < STALE {
-                return Err(Status::already_exists("another live bird has this ID"));
+                return Err(RpcStatus::already_exists("another live bird has this ID"));
             }
         } else if birds.len() >= MAX_BIRDS {
-            return Err(Status::resource_exhausted("flock is full"));
+            return Err(RpcStatus::resource_exhausted("flock is full"));
         }
         birds.insert(pulse.bird_id.clone(), Seen { pulse, at: now });
         Ok(())
@@ -139,7 +274,7 @@ impl Flock {
     fn view(&self, now: Instant) -> Vec<BirdView> {
         self.0
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .values()
             .filter_map(|s| {
                 let age = now.duration_since(s.at);
@@ -163,28 +298,18 @@ impl Flock {
     }
 }
 
-#[tonic::async_trait]
-impl Telemetry for Flock {
-    async fn check_in(&self, request: Request<Heartbeat>) -> Result<RpcResponse<Receipt>, Status> {
-        self.record(request.into_inner(), Instant::now())?;
-        Ok(RpcResponse::new(Receipt {}))
-    }
-}
-
 pub struct Hub {
     listener: TcpListener,
-    tls: Option<ServerTlsConfig>,
+    tls: Option<Arc<ServerConfig>>,
     pub flock: Flock,
     pub endpoint: String,
 }
 
 impl Hub {
     pub async fn bind(addr: SocketAddr) -> Result<Self> {
-        let tls = Credentials::from_env()?.map(|c| {
-            ServerTlsConfig::new()
-                .identity(c.identity)
-                .client_ca_root(c.ca)
-        });
+        let tls = Credentials::from_env()?
+            .map(|c| mtls_server_config(&c.ca_pem, &c.cert_pem, &c.key_pem))
+            .transpose()?;
         ensure!(
             addr.ip().is_loopback() || tls.is_some(),
             "a non-loopback bird listener requires mutual TLS"
@@ -202,45 +327,85 @@ impl Hub {
         })
     }
 
-    pub async fn serve(self, stop: CancellationToken) -> Result<()> {
-        self.serve_with_checks(stop, None).await
+    pub async fn serve(self, scheduler: Scheduler, stop: CancelToken) -> Result<()> {
+        self.serve_with_checks(scheduler, stop, None).await
     }
 
     pub async fn serve_with_checks(
         self,
-        stop: CancellationToken,
+        scheduler: Scheduler,
+        stop: CancelToken,
         inbox: Option<crate::check_fleet::Inbox>,
     ) -> Result<()> {
-        let mut server = Server::builder()
-            .max_concurrent_streams(16)
-            .concurrency_limit_per_connection(4)
-            .timeout(Duration::from_secs(3));
-        if let Some(tls) = self.tls {
-            server = server.tls_config(tls)?;
+        let max_body = if inbox.is_some() { 32 * 1024 } else { 2048 };
+        let options = ServerOptions {
+            tls: self.tls,
+            max_body_for: Arc::new(move |_, _| max_body),
+            request_timeout: Some(Duration::from_secs(3)),
+        };
+        let flock = self.flock;
+        http_server::serve(scheduler, self.listener, options, stop, move |req| {
+            let flock = flock.clone();
+            let inbox = inbox.clone();
+            async move { handle_rpc(req, flock, inbox) }
+        })
+        .await
+    }
+}
+
+fn handle_rpc(req: HttpReq, flock: Flock, inbox: Option<crate::check_fleet::Inbox>) -> HttpResp {
+    if req.method != Method::POST {
+        return HttpResp::empty(StatusCode::METHOD_NOT_ALLOWED);
+    }
+    let content_type_ok = req
+        .headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.split(';')
+                .next()
+                .is_some_and(|ct| ct.trim().eq_ignore_ascii_case(PROTOBUF_CONTENT_TYPE))
+        });
+    if !content_type_ok {
+        return RpcStatus::invalid_argument("expected application/x-protobuf").into_response();
+    }
+    match (req.uri.path(), inbox) {
+        (CHECK_IN_PATH, None) => {
+            let pulse = match Heartbeat::decode(req.body.as_ref()) {
+                Ok(p) => p,
+                Err(_) => return RpcStatus::invalid_argument("invalid protobuf").into_response(),
+            };
+            match flock.record(pulse, Instant::now()) {
+                Ok(()) => HttpResp::bytes(
+                    StatusCode::OK,
+                    PROTOBUF_CONTENT_TYPE,
+                    Receipt {}.encode_to_vec(),
+                ),
+                Err(status) => status.into_response(),
+            }
         }
-        server
-            .add_optional_service(
-                inbox
-                    .is_none()
-                    .then(|| TelemetryServer::new(self.flock).max_decoding_message_size(2048)),
-            )
-            .add_optional_service(inbox.map(|i| {
-                rpc::check_collector_server::CheckCollectorServer::new(i)
-                    .max_decoding_message_size(32 * 1024)
-            }))
-            .serve_with_incoming_shutdown(
-                TcpListenerStream::new(self.listener),
-                stop.cancelled_owned(),
-            )
-            .await?;
-        Ok(())
+        (SUBMIT_PATH, Some(inbox)) => {
+            let submission = match CheckSubmission::decode(req.body.as_ref()) {
+                Ok(s) => s,
+                Err(_) => return RpcStatus::invalid_argument("invalid protobuf").into_response(),
+            };
+            match inbox.accept(submission) {
+                Ok(()) => HttpResp::bytes(
+                    StatusCode::OK,
+                    PROTOBUF_CONTENT_TYPE,
+                    Receipt {}.encode_to_vec(),
+                ),
+                Err(status) => status.into_response(),
+            }
+        }
+        _ => HttpResp::empty(StatusCode::NOT_FOUND),
     }
 }
 
 #[derive(Clone)]
-struct Feed {
+pub struct Feed {
     flock: Flock,
-    stop: CancellationToken,
+    stop: CancelToken,
     home: String,
     demo_birds_launched: u8,
 }
@@ -254,6 +419,15 @@ struct Roster {
 }
 
 impl Feed {
+    pub fn new(flock: Flock, stop: CancelToken, home: String, demo_birds_launched: u8) -> Self {
+        Self {
+            flock,
+            stop,
+            home,
+            demo_birds_launched,
+        }
+    }
+
     fn snapshot(&self) -> Roster {
         Roster {
             home: self.home.clone(),
@@ -262,44 +436,57 @@ impl Feed {
             birds: self.flock.view(Instant::now()),
         }
     }
+
+    pub fn handle_snapshot(&self) -> HttpResp {
+        HttpResp::json(StatusCode::OK, &self.snapshot())
+    }
+
+    pub fn handle_upgrade(&self, req: &HttpReq) -> HttpResp {
+        let feed = self.clone();
+        let mut config = WebSocketConfig::default();
+        config.max_frame_size = Some(1024);
+        config.max_message_size = Some(1024);
+        HttpResp::websocket(req, config, move |socket| live(socket, feed))
+    }
 }
 
-pub fn routes(
-    flock: Flock,
-    stop: CancellationToken,
-    home: String,
-    demo_birds_launched: u8,
-) -> Router {
-    Router::new()
-        .route(
-            "/api/v1/flock",
-            get(|State(feed): State<Feed>| async move { Json(feed.snapshot()) }),
-        )
-        .route("/api/v1/flock/live", get(upgrade))
-        .with_state(Feed {
-            flock,
-            stop,
-            home,
-            demo_birds_launched,
-        })
-}
-
-async fn upgrade(State(feed): State<Feed>, ws: WebSocketUpgrade) -> Response {
-    ws.max_frame_size(1024)
-        .max_message_size(1024)
-        .on_upgrade(move |socket| live(socket, feed))
-}
-
-async fn live(mut socket: WebSocket, feed: Feed) {
-    let mut tick = tokio::time::interval(Duration::from_secs(1));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+async fn live(mut socket: WsSocket, feed: Feed) {
+    let mut tick = Interval::new(Duration::from_secs(1));
     loop {
-        tokio::select! {
-            _ = feed.stop.cancelled() => return,
-            incoming = socket.recv() => if !matches!(incoming, Some(Ok(Message::Ping(_) | Message::Pong(_)))) { return; },
-            _ = tick.tick() => {
-                let text = serde_json::to_string(&feed.snapshot()).expect("validated flock metrics");
-                if !matches!(tokio::time::timeout(Duration::from_secs(2), socket.send(Message::Text(text.into()))).await, Ok(Ok(()))) { return; }
+        enum Event {
+            Stop,
+            Incoming(Option<Result<Message, async_tungstenite::tungstenite::Error>>),
+            Tick,
+        }
+        let next = {
+            let stop = feed.stop.cancelled().fuse();
+            let incoming = socket.next().fuse();
+            let ticked = tick.tick().fuse();
+            futures_util::pin_mut!(stop, incoming, ticked);
+            match select(stop, select(incoming, ticked)).await {
+                Either::Left(((), _)) => Event::Stop,
+                Either::Right((Either::Left((msg, _)), _)) => Event::Incoming(msg),
+                Either::Right((Either::Right((_, _)), _)) => Event::Tick,
+            }
+        };
+        match next {
+            Event::Stop => return,
+            Event::Incoming(Some(Ok(Message::Ping(_) | Message::Pong(_)))) => (),
+            Event::Incoming(_) => return,
+            Event::Tick => {
+                let Ok(text) = serde_json::to_string(&feed.snapshot()) else {
+                    return;
+                };
+                if !matches!(
+                    rt::timeout(
+                        Duration::from_secs(2),
+                        socket.send(Message::Text(text.into()))
+                    )
+                    .await,
+                    Ok(Ok(()))
+                ) {
+                    return;
+                }
             }
         }
     }

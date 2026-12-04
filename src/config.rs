@@ -8,10 +8,33 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use rmcp::model::ProtocolVersion;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use url::Url;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ProtocolVersion(&'static str);
+
+impl ProtocolVersion {
+    pub const V_2026_07_28: Self = Self("2026-07-28");
+    pub const V_2025_11_25: Self = Self("2025-11-25");
+    pub const V_2025_06_18: Self = Self("2025-06-18");
+    pub const V_2025_03_26: Self = Self("2025-03-26");
+
+    pub const fn as_str(self) -> &'static str {
+        self.0
+    }
+
+    pub const fn has_initialize(self) -> bool {
+        !matches!(self.0.as_bytes(), b"2026-07-28")
+    }
+}
+
+impl std::fmt::Display for ProtocolVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
 
 pub const MAX_DURATION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const MAX_OPERATION_TIMEOUT: Duration = Duration::from_secs(15);
@@ -199,10 +222,12 @@ impl Protocol {
         }
     }
 
-    pub fn accepts(self, negotiated: &ProtocolVersion) -> bool {
+    pub fn accepts(self, negotiated: &str) -> bool {
         match self {
-            Self::Auto => Self::REVISIONS.iter().any(|s| &s.revision == negotiated),
-            Self::Exact(requested) => &requested.revision == negotiated,
+            Self::Auto => Self::REVISIONS
+                .iter()
+                .any(|s| s.revision.as_str() == negotiated),
+            Self::Exact(requested) => requested.revision.as_str() == negotiated,
         }
     }
 

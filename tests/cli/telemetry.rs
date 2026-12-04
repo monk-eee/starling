@@ -1,5 +1,5 @@
 use super::*;
-use std::net::TcpListener;
+use std::net::TcpListener as StdTcpListener;
 
 fn cli(dir: &Path) -> Command {
     let mut cmd = starling();
@@ -12,10 +12,10 @@ fn cli(dir: &Path) -> Command {
     cmd
 }
 
-#[tokio::test]
+#[arty::test]
 async fn default_logs_are_structured_and_an_ambient_collector_does_not_enable_export() {
     let work = tempdir().unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = StdTcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     for (mode, dir) in [(None, "default"), (Some("none"), "silent")] {
@@ -84,7 +84,7 @@ async fn default_logs_are_structured_and_an_ambient_collector_does_not_enable_ex
     );
 }
 
-#[tokio::test]
+#[arty::test]
 async fn invalid_export_configuration_is_rejected_before_the_run() {
     let work = tempdir().unwrap();
     for endpoint in [
@@ -118,13 +118,6 @@ async fn invalid_export_configuration_is_rejected_before_the_run() {
 #[cfg(feature = "otlp")]
 mod wire {
     use super::*;
-    use axum::{
-        Router,
-        body::Bytes,
-        extract::State,
-        http::{HeaderMap, Uri},
-        routing::post,
-    };
     use opentelemetry_proto::tonic::{
         collector::{
             logs::v1::ExportLogsServiceRequest, metrics::v1::ExportMetricsServiceRequest,
@@ -135,7 +128,7 @@ mod wire {
         resource::v1::Resource,
     };
     use prost::Message;
-    use tokio::sync::mpsc;
+    use std::sync::mpsc;
 
     fn identity(resource: Option<&Resource>) -> String {
         let attrs = &resource.unwrap().attributes;
@@ -153,28 +146,26 @@ mod wire {
         get("service.instance.id")
     }
 
-    #[tokio::test]
-    async fn failed_workload_flushes_correlated_signals_and_only_scheduled_samples() {
+    #[arty::test]
+    async fn failed_workload_flushes_correlated_signals_and_only_scheduled_samples(
+        cx: arty::task::Context,
+    ) {
         let (mut fixture, target) = fixture().await;
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
-        let (tx, mut rx) = mpsc::unbounded_channel::<(String, Bytes)>();
-        let server = Router::new()
-            .route(
-                "/v1/{kind}",
-                post(
-                    |State(tx): State<mpsc::UnboundedSender<(String, Bytes)>>,
-                     uri: Uri,
-                     headers: HeaderMap,
-                     body: Bytes| async move {
-                        assert_eq!(headers["content-type"], "application/x-protobuf");
-                        tx.send((uri.path().into(), body)).unwrap();
-                        ([("content-type", "application/x-protobuf")], Bytes::new())
-                    },
-                ),
-            )
-            .with_state(tx);
-        let peer = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+        let (tx, rx) = mpsc::channel::<(String, Vec<u8>)>();
+        let peer = spawn_test_http(cx.scheduler(), listener, move |req| {
+            let tx = tx.clone();
+            async move {
+                assert_eq!(req.headers["content-type"], "application/x-protobuf");
+                tx.send((req.path, req.body)).unwrap();
+                TestHttpResp {
+                    status: StatusCode::OK,
+                    content_type: "application/x-protobuf",
+                    body: Vec::new(),
+                }
+            }
+        });
         let work = tempdir().unwrap();
         let yaml = format!(
             "run: {{ name: PRIVATE_RUN, duration: 1s, seed: 1 }}\ntarget: {{ url: '{target}' }}\n\
@@ -220,7 +211,7 @@ mod wire {
             assert!(!String::from_utf8_lossy(&bytes).contains("PRIVATE_"));
             match path.as_str() {
                 "/v1/logs" => {
-                    for r in ExportLogsServiceRequest::decode(bytes)
+                    for r in ExportLogsServiceRequest::decode(bytes.as_slice())
                         .unwrap()
                         .resource_logs
                     {
@@ -229,7 +220,7 @@ mod wire {
                     }
                 }
                 "/v1/traces" => {
-                    for r in ExportTraceServiceRequest::decode(bytes)
+                    for r in ExportTraceServiceRequest::decode(bytes.as_slice())
                         .unwrap()
                         .resource_spans
                     {
@@ -238,7 +229,7 @@ mod wire {
                     }
                 }
                 "/v1/metrics" => {
-                    for r in ExportMetricsServiceRequest::decode(bytes)
+                    for r in ExportMetricsServiceRequest::decode(bytes.as_slice())
                         .unwrap()
                         .resource_metrics
                     {
@@ -300,24 +291,23 @@ mod wire {
         assert_eq!(distribution.bucket_counts.iter().sum::<u64>(), count);
         assert!(!distribution.explicit_bounds.is_empty());
         assert!(!stderr.contains("PRIVATE_"));
-        peer.abort();
-        fixture.kill().await.unwrap();
+        peer.stop();
+        fixture.kill().unwrap();
     }
 
-    #[tokio::test]
-    async fn collector_rejection_does_not_change_the_saved_workload_result() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    #[arty::test]
+    async fn collector_rejection_does_not_change_the_saved_workload_result(
+        cx: arty::task::Context,
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
-        let receiver = Router::new().route(
-            "/v1/{signal}",
-            post(|| async {
-                (
-                    axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                    "PRIVATE_RECEIVER_DETAIL",
-                )
-            }),
-        );
-        let peer = tokio::spawn(async move { axum::serve(listener, receiver).await.unwrap() });
+        let peer = spawn_test_http(cx.scheduler(), listener, |_| async {
+            TestHttpResp {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                content_type: "text/plain",
+                body: b"PRIVATE_RECEIVER_DETAIL".to_vec(),
+            }
+        });
         let work = tempdir().unwrap();
         let out = timeout(
             Duration::from_secs(12),
@@ -346,6 +336,6 @@ mod wire {
         assert_eq!(report["status"], "completed");
         assert!(report["calls"]["count"].as_u64().unwrap() > 0);
         assert_eq!(report["calls"]["failed"], 0);
-        peer.abort();
+        peer.stop();
     }
 }
