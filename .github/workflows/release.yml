@@ -77,10 +77,31 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           python3 tests/package_smoke.py --tag "$RELEASE_TAG" --list-only
+      - name: Check if version is already published on crates.io
+        id: check_published
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          version="${RELEASE_TAG#v}"
+          status="$(curl -sS --connect-timeout 15 --max-time 30 -o /dev/null -w '%{http_code}' \
+            -H 'User-Agent: starling-release-check' \
+            "https://crates.io/api/v1/crates/starling-flock/${version}")"
+          if [ "$status" = "200" ]; then
+            echo "starling-flock ${version} is already live on crates.io; skipping publish."
+            echo "already_published=true" >> "$GITHUB_OUTPUT"
+          elif [ "$status" = "404" ]; then
+            echo "starling-flock ${version} is not yet published on crates.io (HTTP 404); proceeding."
+            echo "already_published=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Unexpected HTTP status ${status} querying crates.io for starling-flock ${version}" >&2
+            exit 1
+          fi
       - name: Authenticate with crates.io (Trusted Publishing)
         id: auth
+        if: steps.check_published.outputs.already_published != 'true'
         uses: rust-lang/crates-io-auth-action@v1
       - name: Publish starling-flock to crates.io
+        if: steps.check_published.outputs.already_published != 'true'
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: |
