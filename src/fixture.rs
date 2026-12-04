@@ -106,7 +106,10 @@ async fn handle_request(
                 .get("mcp-session-id")
                 .and_then(|v| v.to_str().ok())
             {
-                sessions.lock().unwrap().remove(sid);
+                sessions
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(sid);
             }
             HttpResp::empty(StatusCode::NO_CONTENT)
         }
@@ -122,13 +125,14 @@ async fn handle_post(req: HttpReq, sessions: Arc<Mutex<BTreeSet<String>>>) -> Ht
     let Some(method) = msg.get("method").and_then(Value::as_str) else {
         return rpc_error(Value::Null, -32600, "invalid request");
     };
-    let id = msg.get("id").cloned();
     let params = msg.get("params");
 
-    if method == "notifications/initialized" || id.is_none() {
+    let Some(id) = msg.get("id").cloned() else {
+        return HttpResp::empty(StatusCode::ACCEPTED);
+    };
+    if method == "notifications/initialized" {
         return HttpResp::empty(StatusCode::ACCEPTED);
     }
-    let id = id.unwrap();
 
     let header_ver = req
         .headers
@@ -170,7 +174,10 @@ async fn handle_post(req: HttpReq, sessions: Arc<Mutex<BTreeSet<String>>>) -> Ht
                 .map(|s| s.revision.as_str())
                 .unwrap_or(ProtocolVersion::V_2025_11_25.as_str());
             let sid = format!("{:032x}", fastrand::u128(..));
-            sessions.lock().unwrap().insert(sid.clone());
+            sessions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(sid.clone());
             let result = json!({
                 "protocolVersion": negotiated,
                 "capabilities": {
@@ -182,10 +189,11 @@ async fn handle_post(req: HttpReq, sessions: Arc<Mutex<BTreeSet<String>>>) -> Ht
                     "version": env!("CARGO_PKG_VERSION")
                 }
             });
-            rpc_ok(id, result).with_header(
-                HeaderName::from_static("mcp-session-id"),
-                HeaderValue::from_str(&sid).expect("hex session id"),
-            )
+            let mut resp = rpc_ok(id, result);
+            if let Ok(value) = HeaderValue::from_str(&sid) {
+                resp = resp.with_header(HeaderName::from_static("mcp-session-id"), value);
+            }
+            resp
         }
         "tools/list" => {
             let mut result = json!({
@@ -211,8 +219,7 @@ async fn handle_post(req: HttpReq, sessions: Arc<Mutex<BTreeSet<String>>>) -> Ht
                     }
                 ]
             });
-            if is_modern {
-                let obj = result.as_object_mut().unwrap();
+            if is_modern && let Some(obj) = result.as_object_mut() {
                 obj.insert("resultType".into(), json!("complete"));
                 obj.insert("ttlMs".into(), json!(0));
                 obj.insert("cacheScope".into(), json!("private"));
@@ -231,8 +238,7 @@ async fn handle_post(req: HttpReq, sessions: Arc<Mutex<BTreeSet<String>>>) -> Ht
                     }
                 ]
             });
-            if is_modern {
-                let obj = result.as_object_mut().unwrap();
+            if is_modern && let Some(obj) = result.as_object_mut() {
                 obj.insert("resultType".into(), json!("complete"));
                 obj.insert("ttlMs".into(), json!(0));
                 obj.insert("cacheScope".into(), json!("private"));

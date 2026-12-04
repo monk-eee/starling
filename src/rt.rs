@@ -210,6 +210,12 @@ struct WatchInner<T> {
     event: Event,
 }
 
+impl<T> WatchInner<T> {
+    fn lock(&self) -> MutexGuard<'_, WatchState<T>> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
 pub struct WatchRef<'a, T>(MutexGuard<'a, WatchState<T>>);
 
 impl<T> Deref for WatchRef<'_, T> {
@@ -232,7 +238,7 @@ impl<T> Clone for WatchSender<T> {
 impl<T> Drop for WatchSender<T> {
     fn drop(&mut self) {
         if self.0.senders.fetch_sub(1, Ordering::AcqRel) == 1 {
-            self.0.state.lock().unwrap().closed = true;
+            self.0.lock().closed = true;
             self.0.event.notify(usize::MAX);
         }
     }
@@ -267,12 +273,12 @@ pub fn watch_channel<T>(initial: T) -> (WatchSender<T>, WatchReceiver<T>) {
 
 impl<T> WatchSender<T> {
     pub fn borrow(&self) -> WatchRef<'_, T> {
-        WatchRef(self.0.state.lock().unwrap())
+        WatchRef(self.0.lock())
     }
 
     pub fn send_replace(&self, value: T) -> T {
         let prev = {
-            let mut state = self.0.state.lock().unwrap();
+            let mut state = self.0.lock();
             let prev = std::mem::replace(&mut state.value, value);
             state.version = state.version.wrapping_add(1);
             prev
@@ -283,7 +289,7 @@ impl<T> WatchSender<T> {
 
     pub fn send_if_modified(&self, modify: impl FnOnce(&mut T) -> bool) -> bool {
         let changed = {
-            let mut state = self.0.state.lock().unwrap();
+            let mut state = self.0.lock();
             if modify(&mut state.value) {
                 state.version = state.version.wrapping_add(1);
                 true
@@ -298,7 +304,7 @@ impl<T> WatchSender<T> {
     }
 
     pub fn subscribe(&self) -> WatchReceiver<T> {
-        let seen = self.0.state.lock().unwrap().version;
+        let seen = self.0.lock().version;
         WatchReceiver {
             inner: self.0.clone(),
             seen,
@@ -308,11 +314,11 @@ impl<T> WatchSender<T> {
 
 impl<T> WatchReceiver<T> {
     pub fn borrow(&self) -> WatchRef<'_, T> {
-        WatchRef(self.inner.state.lock().unwrap())
+        WatchRef(self.inner.lock())
     }
 
     pub fn borrow_and_update(&mut self) -> WatchRef<'_, T> {
-        let guard = self.inner.state.lock().unwrap();
+        let guard = self.inner.lock();
         self.seen = guard.version;
         WatchRef(guard)
     }
@@ -320,7 +326,7 @@ impl<T> WatchReceiver<T> {
     pub async fn changed(&mut self) -> Result<(), WatchClosed> {
         loop {
             {
-                let state = self.inner.state.lock().unwrap();
+                let state = self.inner.lock();
                 if state.version != self.seen {
                     self.seen = state.version;
                     return Ok(());
@@ -331,7 +337,7 @@ impl<T> WatchReceiver<T> {
             }
             listener!(self.inner.event => listener);
             {
-                let state = self.inner.state.lock().unwrap();
+                let state = self.inner.lock();
                 if state.version != self.seen {
                     self.seen = state.version;
                     return Ok(());

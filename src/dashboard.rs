@@ -401,10 +401,11 @@ fn export(controller: &Controller, query: Option<&str>) -> HttpResp {
             } else {
                 file.name()
             };
-            let disposition = HeaderValue::from_str(&format!("attachment; filename=\"{name}\""))
-                .expect("ASCII artifact filename");
-            HttpResp::bytes(StatusCode::OK, file.content_type(), bytes)
-                .with_header(header::CONTENT_DISPOSITION, disposition)
+            let resp = HttpResp::bytes(StatusCode::OK, file.content_type(), bytes);
+            match HeaderValue::from_str(&format!("attachment; filename=\"{name}\"")) {
+                Ok(disposition) => resp.with_header(header::CONTENT_DISPOSITION, disposition),
+                Err(_) => resp,
+            }
         }
         Err(_) => {
             run.telemetry.event(Level::Error, "report_export_failed");
@@ -452,7 +453,9 @@ async fn live(mut socket: WsSocket, mut runs: WatchReceiver<Slot>) {
             overview: &frame.view,
             series: &frame.series[from..],
         };
-        let text = serde_json::to_string(&body).expect("serializable frame");
+        let Ok(text) = serde_json::to_string(&body) else {
+            return;
+        };
         if !matches!(
             rt::timeout(
                 Duration::from_secs(5),

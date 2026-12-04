@@ -555,7 +555,7 @@ impl Run {
             let tick = timer.tick().fuse();
             futures_util::pin_mut!(wait_deadline, tick);
             futures_util::select! {
-                _ = tick => self.publish(&mut self.state.lock().unwrap()),
+                _ = tick => self.publish(&mut self.state.lock().unwrap_or_else(|e| e.into_inner())),
                 _ = wait_deadline => {
                     self.halt(false, None);
                 }
@@ -587,7 +587,7 @@ impl Run {
                             start
                         } else {
                             let now = Instant::now();
-                            run.state.lock().unwrap().started = Some(now);
+                            run.state.lock().unwrap_or_else(|e| e.into_inner()).started = Some(now);
                             now
                         };
                         let drive_res = if run.stop_signal.is_cancelled() {

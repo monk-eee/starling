@@ -80,15 +80,15 @@ pub struct ListToolsResult {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Prompt {
-    #[allow(dead_code)]
-    pub name: String,
+    #[serde(rename = "name")]
+    _name: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ListPromptsResult {
-    #[allow(dead_code)]
-    pub prompts: Vec<Prompt>,
+    #[serde(rename = "prompts")]
+    _prompts: Vec<Prompt>,
     #[serde(default)]
     pub result_type: Option<String>,
     #[serde(default)]
@@ -318,10 +318,8 @@ impl Session {
         match task.method {
             Method::CallTool => {
                 let mut params = Map::new();
-                params.insert(
-                    "name".into(),
-                    Value::String(task.tool.clone().expect("validated tool")),
-                );
+                let tool = task.tool.clone().ok_or(Outcome::Protocol)?;
+                params.insert("name".into(), Value::String(tool));
                 if !task.arguments.is_empty() {
                     params.insert("arguments".into(), Value::Object(task.arguments.clone()));
                 }
@@ -338,10 +336,8 @@ impl Session {
             }
             Method::GetPrompt => {
                 let mut params = Map::new();
-                params.insert(
-                    "name".into(),
-                    Value::String(task.prompt.clone().expect("validated prompt")),
-                );
+                let prompt = task.prompt.clone().ok_or(Outcome::Protocol)?;
+                params.insert("name".into(), Value::String(prompt));
                 if !task.arguments.is_empty() {
                     params.insert("arguments".into(), Value::Object(task.arguments.clone()));
                 }

@@ -86,12 +86,14 @@ impl HttpResp {
     }
 
     pub fn json<T: serde::Serialize>(status: StatusCode, value: &T) -> Self {
+        let Ok(body) = serde_json::to_vec(value) else {
+            return Self::empty(StatusCode::INTERNAL_SERVER_ERROR);
+        };
         let mut headers = HeaderMap::new();
         headers.insert(
             header::CONTENT_TYPE,
             HeaderValue::from_static("application/json"),
         );
-        let body = serde_json::to_vec(value).expect("serializable JSON response");
         Self {
             status,
             headers,
@@ -137,12 +139,18 @@ impl HttpResp {
             );
         };
         let accept = derive_accept_key(key.as_bytes());
+        let Ok(accept_header) = HeaderValue::from_str(&accept) else {
+            return Self::text(
+                StatusCode::BAD_REQUEST,
+                "Invalid WebSocket upgrade request.",
+            );
+        };
         let mut headers = HeaderMap::new();
         headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
         headers.insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));
         headers.insert(
             HeaderName::from_static("sec-websocket-accept"),
-            HeaderValue::from_str(&accept).expect("valid base64 accept key"),
+            accept_header,
         );
         Self {
             status: StatusCode::SWITCHING_PROTOCOLS,

@@ -323,3 +323,93 @@ async fn dashboard_resync_returns_full_history_then_resets_for_the_next_run(
     })
     .await
 }
+
+#[arty::test]
+async fn fixture_enforces_host_origin_method_and_jsonrpc_errors(
+    cx: arty::task::Context,
+) -> Result<()> {
+    install_test_tls();
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let client = build_fetch_client(ClientOptions::plaintext(Duration::from_secs(5), 65536));
+    fixture::alongside(cx.scheduler().clone(), listener, async {
+        // Unknown path -> 404
+        let not_found = client
+            .get(format!("http://{addr}/other").as_str())
+            .fetch()
+            .await?;
+        assert_eq!(not_found.status(), StatusCode::NOT_FOUND);
+
+        // Forbidden Host header -> 403
+        let bad_host = client
+            .post(format!("http://{addr}/mcp").as_str())
+            .header("host", "evil.example")
+            .fetch()
+            .await?;
+        assert_eq!(bad_host.status(), StatusCode::FORBIDDEN);
+
+        // Forbidden Origin header -> 403
+        let bad_origin = client
+            .post(format!("http://{addr}/mcp").as_str())
+            .header("origin", "https://evil.example")
+            .fetch()
+            .await?;
+        assert_eq!(bad_origin.status(), StatusCode::FORBIDDEN);
+
+        // Allowed localhost origin with unsupported method -> 405
+        let bad_method = client
+            .get(format!("http://{addr}/mcp").as_str())
+            .header("origin", format!("http://localhost:{}", addr.port()))
+            .fetch()
+            .await?;
+        assert_eq!(bad_method.status(), StatusCode::METHOD_NOT_ALLOWED);
+
+        let post = |body: &str| {
+            let client = client.clone();
+            let url = format!("http://{addr}/mcp");
+            let bytes = body.as_bytes().to_vec();
+            async move {
+                let resp = client
+                    .post(url.as_str())
+                    .header("content-type", "application/json")
+                    .bytes(BytesView::copied_from_slice(&bytes, &GlobalPool::new()))
+                    .fetch()
+                    .await?;
+                let status = resp.status();
+                let raw = resp.into_body().into_bytes().await?.to_bytes();
+                Ok::<_, anyhow::Error>((status, raw))
+            }
+        };
+
+        // Malformed JSON -> -32700, missing method -> -32600, unknown tool/prompt -> -32602, unknown method -> -32601
+        for (payload, expected_code) in [
+            ("{not-json", -32700_i64),
+            (r#"{"jsonrpc":"2.0","id":1}"#, -32600),
+            (
+                r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"unknown"}}"#,
+                -32602,
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":3,"method":"prompts/get","params":{"name":"unknown"}}"#,
+                -32602,
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":4,"method":"prompts/get","params":{"name":"ask","arguments":{}}}"#,
+                -32602,
+            ),
+            (r#"{"jsonrpc":"2.0","id":5,"method":"unknown/method"}"#, -32601),
+        ] {
+            let (status, raw) = post(payload).await?;
+            assert_eq!(status, StatusCode::OK);
+            let parsed: Value = serde_json::from_slice(&raw)?;
+            assert_eq!(parsed["error"]["code"].as_i64(), Some(expected_code));
+        }
+
+        // Notification without id -> 202 Accepted
+        let (status, _) = post(r#"{"jsonrpc":"2.0","method":"notifications/progress"}"#).await?;
+        assert_eq!(status, StatusCode::ACCEPTED);
+
+        Ok(())
+    })
+    .await
+}

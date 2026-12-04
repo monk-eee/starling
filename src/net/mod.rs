@@ -142,3 +142,6 @@ pub fn server_name_for_host(host: &str) -> Result<ServerName<'static>> {
     let trimmed = host.trim_start_matches('[').trim_end_matches(']');
     ServerName::try_from(trimmed.to_owned()).map_err(|_| anyhow!("invalid TLS server name: {host}"))
 }
+
+#[cfg(test)]
+mod tests;

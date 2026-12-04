@@ -250,7 +250,7 @@ impl Flock {
         {
             return Err(RpcStatus::invalid_argument("invalid heartbeat"));
         }
-        let mut birds = self.0.lock().unwrap();
+        let mut birds = self.0.lock().unwrap_or_else(|e| e.into_inner());
         birds.retain(|_, seen| now.duration_since(seen.at) < RETAIN);
         if let Some(seen) = birds.get(&pulse.bird_id) {
             if seen.pulse.incarnation == pulse.incarnation {
@@ -274,7 +274,7 @@ impl Flock {
     fn view(&self, now: Instant) -> Vec<BirdView> {
         self.0
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .values()
             .filter_map(|s| {
                 let age = now.duration_since(s.at);
@@ -474,8 +474,9 @@ async fn live(mut socket: WsSocket, feed: Feed) {
             Event::Incoming(Some(Ok(Message::Ping(_) | Message::Pong(_)))) => (),
             Event::Incoming(_) => return,
             Event::Tick => {
-                let text =
-                    serde_json::to_string(&feed.snapshot()).expect("validated flock metrics");
+                let Ok(text) = serde_json::to_string(&feed.snapshot()) else {
+                    return;
+                };
                 if !matches!(
                     rt::timeout(
                         Duration::from_secs(2),

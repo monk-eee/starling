@@ -75,6 +75,7 @@ protox = "0.9"
 
 [dev-dependencies]
 opentelemetry-proto = { version = "=0.33.1", default-features = false, features = ["gen-tonic-messages", "logs", "metrics", "trace"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 tempfile = "3"
 
 [lints.rust]
