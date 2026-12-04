@@ -30,7 +30,10 @@ agent-assisted change, also see [AGENTS.md](AGENTS.md).
 
    Check binary assets as well as text. Use public registry dependencies;
    a clean clone must build without another checkout or a private package
-   feed. Before pushing, inspect author, committer and trailer addresses in
+   feed. When modifying `Cargo.toml` or compile-time included files, verify
+   the crates.io `include` allowlist still packs cleanly (see
+   [packaging verification](developer.md#verify-cratesio-packaging)). Before
+   pushing, inspect author, committer and trailer addresses in
    **every outgoing commit**, not just the working tree. Use a public address
    or the noreply address for your hosting account; do not paste local
    identity or credential output into a PR.

@@ -1,0 +1,89 @@
+name: Release (crates.io)
+
+on:
+  push:
+    tags: ['v*']
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify release tag and package
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check tag format and manifest versions
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          echo "$RELEASE_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'
+          python3 tests/package_smoke.py --tag "$RELEASE_TAG" --check-versions-only
+      - name: Build embedded dashboard
+        run: |
+          npm --prefix web ci
+          npm --prefix web run build
+      - name: Run formatting, Clippy, and Rust tests
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+          cargo test --locked --workspace --all-features
+      - name: Package and smoke-test unpacked crate
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          python3 tests/package_smoke.py \
+            --tag "$RELEASE_TAG" \
+            --release-smoke-dir "$RUNNER_TEMP/release-smoke"
+
+  publish:
+    name: Publish starling-flock to crates.io
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build embedded dashboard
+        run: |
+          npm --prefix web ci
+          npm --prefix web run build
+      - name: Verify clean checkout, versions, and package allowlist
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          python3 tests/package_smoke.py --tag "$RELEASE_TAG" --list-only
+      - name: Authenticate with crates.io (Trusted Publishing)
+        id: auth
+        uses: rust-lang/crates-io-auth-action@v1
+      - name: Publish starling-flock to crates.io
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: |
+          # --allow-dirty is required solely because web/dist/index.html is gitignored
+          # and freshly built above; package_smoke.py already verified git status is clean.
+          cargo publish --locked --allow-dirty

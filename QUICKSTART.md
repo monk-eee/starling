@@ -9,12 +9,24 @@ without a host Rust toolchain, see [Linux container](#linux-container).
 
 ## Install the CLI
 
-You need Git, [rustup](https://rustup.rs/) (Rust 1.99; the checkout pins
-[1.99.1](rust-toolchain.toml)), Node.js 22.12+ with npm, and
-a native linker (Xcode Command Line Tools on macOS, `build-essential` on
-Debian/Ubuntu). Build the web assets first: Cargo embeds them in the binary.
+Once the first crates.io release is published, you will be able to install the
+`starling` CLI directly with Cargo and no Node.js or npm prerequisite
+(Rust 1.99+ and a native linker such as Xcode Command Line Tools on macOS or
+`build-essential` on Debian/Ubuntu):
 
-Install the [v0.4.0 source release](https://github.com/monk-eee/starling/releases/tag/v0.4.0):
+```sh
+cargo install --locked starling-flock
+starling --version
+```
+
+The crates.io package name is `starling-flock`; the installed executable is
+`starling`. The published crate bundles the prebuilt dashboard HTML.
+
+Until the first crates.io release is tagged (or to build from a source
+checkout), install the [v0.4.0 source release](https://github.com/monk-eee/starling/releases/tag/v0.4.0)
+with Git, [rustup](https://rustup.rs/) (Rust 1.99; the checkout pins
+[1.99.1](rust-toolchain.toml)), Node.js 22.12+ with npm, and a native linker.
+Build the web assets first: Cargo embeds them in the binary.
 
 ```sh
 git clone --branch v0.4.0 https://github.com/monk-eee/starling.git

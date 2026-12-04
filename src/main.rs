@@ -32,6 +32,7 @@ use telemetry::{Level, Logging, Telemetry};
 
 #[derive(Parser)]
 #[command(
+    name = "starling",
     version,
     about,
     after_help = "Try it: starling demo --duration 5s\nCreate a workload: starling init"

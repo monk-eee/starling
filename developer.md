@@ -310,6 +310,27 @@ environment. The rejected JUnit case is intentional. The Rust coverage job
 also enforces formatting and all-feature Clippy warnings before collecting
 coverage. Neither check requires a pipeline integration in the CLI.
 
+### Verify crates.io packaging
+
+The crates.io package name is `starling-flock` while the installed CLI binary
+remains `starling` (see [ADR-0009](docs/adr.d/0009-crates-io-starling-flock.md)).
+`Cargo.toml` uses an explicit `include` allowlist so `web/dist/index.html` is
+bundled into the `.crate` archive without committing generated frontend assets
+to Git or leaking local workloads, keys, or `web/node_modules/`.
+
+After building the dashboard (`npm --prefix web ci && npm --prefix web run build`),
+verify the `.crate` file list, archive size (< 10 MiB), and clean install
+without Node.js or repository files:
+
+```sh
+python3 tests/package_smoke.py
+```
+
+Add `--allow-dirty-tree` when checking uncommitted local edits. Release tags
+(`vMAJOR.MINOR.PATCH`) are published to crates.io via
+[`.github/workflows/release.yml`](.github/workflows/release.yml) using crates.io
+Trusted Publishing (GitHub Actions OIDC).
+
 ### Measure test coverage
 
 The [CLI workflow](.github/workflows/cli.yml) measures two different things on
