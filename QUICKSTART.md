@@ -9,37 +9,38 @@ without a host Rust toolchain, see [Linux container](#linux-container).
 
 ## Install the CLI
 
-Once the first crates.io release is published, you will be able to install the
-`starling` CLI directly with Cargo and no Node.js or npm prerequisite
-(Rust 1.99+ and a native linker such as Xcode Command Line Tools on macOS or
-`build-essential` on Debian/Ubuntu):
+Once `v0.5.0` is tagged and published to crates.io, install the `starling` CLI
+directly with Cargo and no Node.js or npm prerequisite (Rust 1.99+ and a native
+linker such as Xcode Command Line Tools on macOS or `build-essential` on
+Debian/Ubuntu):
 
 ```sh
 cargo install --locked starling-flock
-starling --version
+starling --version  # starling 0.5.0
 ```
 
 The crates.io package name is `starling-flock`; the installed executable is
 `starling`. The published crate bundles the prebuilt dashboard HTML.
 
-Until the first crates.io release is tagged (or to build from a source
-checkout), install the [v0.4.0 source release](https://github.com/monk-eee/starling/releases/tag/v0.4.0)
-with Git, [rustup](https://rustup.rs/) (Rust 1.99; the checkout pins
-[1.99.1](rust-toolchain.toml)), Node.js 22.12+ with npm, and a native linker.
-Build the web assets first: Cargo embeds them in the binary.
+To build from a source checkout (once `v0.5.0` is tagged on
+[GitHub Releases](https://github.com/monk-eee/starling/releases), or from `main`
+beforehand), you need Git, [rustup](https://rustup.rs/) (Rust 1.99; the
+checkout pins [1.99.1](rust-toolchain.toml)), Node.js 22.12+ with npm, and a
+native linker. Build the web assets first: Cargo embeds them in the binary.
 
 ```sh
-git clone --branch v0.4.0 https://github.com/monk-eee/starling.git
+git clone --branch v0.5.0 https://github.com/monk-eee/starling.git
 cd starling
 npm --prefix web ci
 npm --prefix web run build
 cargo install --path . --locked
-starling --version  # starling 0.4.0
+starling --version  # starling 0.5.0
 ```
 
 If `starling` is not found after installing, add Cargo's bin directory to
 your shell's `PATH` (usually `export PATH="$HOME/.cargo/bin:$PATH"`).
-To build the development version instead, omit `--branch v0.4.0` when cloning.
+To build from `main` before `v0.5.0` is tagged (or to build the development
+version), omit `--branch v0.5.0` when cloning.
 
 Once installed, the binary contains the dashboard, fixture and starter YAML.
 You do not need this checkout, Node.js, a second repository, or a collector
