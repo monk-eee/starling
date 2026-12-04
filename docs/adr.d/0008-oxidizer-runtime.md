@@ -11,7 +11,9 @@ a drop-in replacement for every component of Starling's network stack.
 The user requires a fully Tokio-free implementation and explicitly rejects
 compatibility bridges. This record defines that implementation target and
 its verification; it does not record maintainer acceptance, an implemented
-migration, benchmark results, or a release.
+migration, benchmark results, or a release. The amended design deliberately
+changes the internal flock wire transport; it preserves public workload,
+report and MCP contracts, not cross-version gRPC interoperability.
 
 The baseline is `main` at `e412315bbfaf8ed35c18267879d20f2c2cc1c569`.
 The [developer guide](../../developer.md) and
@@ -64,20 +66,24 @@ lockfile or a claim that integration has been verified:
   declares unconditional `tokio` and `tokio-util` dependencies. Turning off
   defaults or replacing its reqwest transport alone cannot eliminate
   transitive Tokio.
+- [hyper 1.10.1's published dependencies](https://crates.io/api/v1/crates/hyper/1.10.1/dependencies)
+  include an unconditional normal `tokio` dependency. Supplying custom I/O
+  or disabling hyper's defaults therefore does not meet the zero-Tokio gate.
 
-Native, parity-complete replacements for all current MCP, gRPC and server
-paths have **not** been established by this investigation. They are required
-engineering work, not permission to stop at a bridge. Routerama is
-route lookup, and rest_over_grpc transcodes tonic; neither establishes a
-complete replacement for axum/tonic. These modules are not evidence of an
-already available pure-Arty stack.
+The crate-selection checks below do not establish tested MCP/server
+replacements or a completed migration. Routerama is route lookup, and
+rest_over_grpc transcodes tonic; neither supplies a complete native network
+stack. Instead of adopting another HTTP/2/gRPC engine such as `wtx`, remove
+that internal transport requirement as described below. Oxidizer's extension
+points still require real TCP, TLS and HTTP adapters.
 
 ## Proposal and alternatives
 
 Replace application/workload scheduling with Oxidizer's Arty and implement
 native or runtime-independent networking and protocol adapters so that
 Starling has **zero direct or transitive Tokio dependencies**, including
-optional features, build tooling and tests, without dropping behavior.
+optional features, build tooling and tests. Preserve behavior and data
+boundaries except for the explicitly changed internal flock wire transport.
 
 **No compatibility bridge is allowed, even temporarily as an implementation
 strategy:** no `arty_tokio`, second Tokio runtime, nested Tokio driver,
@@ -94,48 +100,129 @@ not completion.
 
 | Existing dependency or boundary | Required Tokio-free replacement | Evidence before cutover |
 |---|---|---|
-| `tokio`, `tokio-stream`, `tokio-util`; bootstrap, runner, channels, cancellation, timers and task joining | Arty-owned scheduling/time plus narrowly selected runtime-independent synchronization/stream primitives; Arty-only anyspawn if justified. | Configured worker placement, deadlines, one call per virtual user, panic/join/cancellation handling and complete drain. |
-| Socket, DNS, signal and child-process facilities | Established public portable I/O/process crates polled by Arty; bounded reactor/blocking support is allowed, another application executor or Tokio is not. | Actual TCP and TLS client/server operations, process cleanup and signal handling on the supported Linux/macOS paths. |
-| `rmcp`, including typed models, lifecycle, client and fixture server | A runtime-independent published SDK if one meets the contract; otherwise implement a tested typed protocol layer in Starling over mature transport/parsing crates. An upstream runtime-agnostic change is usable only once available on crates.io. | All current MCP revisions, lifecycle modes, session headers, bounded HTTP/SSE streaming, cancellation/close, catalog typing and existing conformance evidence. Update `Session` and all `Peer` consumers together. |
-| `reqwest`, Fetch's bundled Tokio/hyper transport | Fetch custom `RequestHandler` over native/runtime-independent HTTP and TLS, with a non-Tokio clock and explicitly minimal pipeline. | No retries, redirects, proxy inheritance, circuit breaker, caching or payload telemetry; bounded streaming, deadlines and HTTPS trust parity. |
-| `axum`, dashboard/fixture HTTP and WebSockets | Runtime-independent HTTP server/router and WebSocket implementation on the same portable I/O substrate. | Existing routes, local browser controls, fixture features, live frames, reconnect and offline report behavior. Routerama alone is insufficient. |
-| `tonic`, `tonic-prost`, related service generation and any Tokio-coupled HTTP/2 stack | Runtime-independent HTTP/2/gRPC client/server adapters; retain `prost`/`protox` where Tokio-free and generate or implement typed service bindings without tonic runtime coupling. | Unchanged `flock.proto` wire messages, service/method paths, protobuf framing, gRPC status/trailers, HTTP/2 flow control and fleet TLS/mTLS interoperability. No REST substitution. |
-| Optional OTLP SDK/exporter and blocking reqwest transport | Retain Tokio-free SDK components and use a supported custom native HTTP exporter client; replace coupled exporter pieces if necessary. | Existing logs/metrics/traces decoded against the allowlist, opt-in and shutdown/error behavior with `otlp` enabled. |
+| `tokio`, `tokio-stream`, `tokio-util`; bootstrap, runner, channels, cancellation, timers and task joining | Pure `arty` runtime with `tick` and `performables`, using only Tokio-free features; Arty-only anyspawn only if justified. | Configured worker placement, deadlines, one call per virtual user, panic/join/cancellation handling and complete drain. |
+| Socket, DNS, signal and child-process facilities | `async-net`/`async-io`, `async-process`, and `async-signal`/`ctrlc` polled by Arty; bounded reactor/blocking support is allowed, another application executor or Tokio is not. | Actual TCP and TLS client/server operations, process cleanup and signal handling on the supported Linux/macOS paths. |
+| `rmcp`, including typed models, lifecycle, client and fixture server | Typed JSON-RPC 2.0 plus Streamable HTTP/SSE in `src/mcp.rs` and `src/fixture.rs`, over the native HTTP/TLS stack. | All four MCP revisions, lifecycle modes, session headers, bounded HTTP/SSE streaming, cancellation/close, catalog typing and existing conformance evidence. Update `Session` and all `Peer` consumers together. |
+| `reqwest`, Fetch's bundled transport, hyper | Fetch custom `RequestHandler` over HTTP/1.1 and `futures-rustls`/`rustls`, with a non-Tokio clock and explicitly minimal pipeline; no hyper. | No retries, redirects, proxy inheritance, circuit breaker, caching or payload telemetry; bounded streaming, deadlines and HTTPS trust parity. |
+| `axum`, dashboard/fixture HTTP and WebSockets | `httparse` + `http` for bounded HTTP/1.1 handling and `async-tungstenite` with defaults disabled, over the same portable I/O substrate. | Existing routes, local browser controls, fixture features, live frames, reconnect and offline report behavior. Routerama alone is insufficient. |
+| `tonic`, `tonic-prost`, `tonic-prost-build` and HTTP/2/gRPC | Protobuf over HTTP/1.1 for the two internal unary calls, with the same mTLS policy. Compile unchanged `proto/flock.proto` messages through `prost-build` + `protox`; no `wtx` or gRPC engine. | Exact POST routes/content type below, protobuf message parity, bounded HTTP error handling, roster/collector semantics and mTLS admission/rejection. Mixed old/new binaries are intentionally not wire-compatible. |
+| Optional OTLP SDK/exporter and blocking reqwest transport | `opentelemetry`, `opentelemetry_sdk`, `opentelemetry-otlp` with defaults disabled and a `ureq` custom HTTP client; no Tokio/reqwest/hyper transport features. | Existing logs/metrics/traces decoded against the allowlist, opt-in, nonblocking measurement and shutdown/error behavior with `otlp` enabled. |
 | Dev/build dependencies, test macros, fixture servers and HTTP clients | Arty or ordinary synchronous test drivers with the same native transport; remove Tokio-based test clients and build helpers too. | Default/all-feature/all-target dependency audits and meaningful protocol/lifecycle tests without ignored tests or coverage exclusions. |
+
+### Selected published crate stack
+
+The 2026-12-04 crates.io selection check identifies the following standard
+crates and Tokio-free feature choices. This is dependency-selection
+evidence, not a result from Starling's final lockfile or tested adapters:
+
+- **Runtime/time/sync:** [`arty`](https://crates.io/crates/arty),
+  [`tick`](https://crates.io/crates/tick) and
+  [`performables`](https://crates.io/crates/performables), with Arty monitoring
+  disabled by default and no Tokio clock or spawning backend.
+- **TCP/processes/signals:** [`async-net`](https://crates.io/crates/async-net)
+  with readiness supplied by [`async-io`](https://crates.io/crates/async-io),
+  [`async-process`](https://crates.io/crates/async-process), and
+  [`async-signal`](https://crates.io/crates/async-signal) /
+  [`ctrlc`](https://crates.io/crates/ctrlc). Arty polls application futures;
+  no smol/async-std executor is introduced.
+- **TLS/mTLS:** [`futures-rustls`](https://crates.io/crates/futures-rustls)
+  plus [`rustls`](https://crates.io/crates/rustls), preserving server-name,
+  CA and client-certificate verification.
+- **HTTP/1.1 client/server:** [`httparse`](https://crates.io/crates/httparse)
+  + [`http`](https://crates.io/crates/http), behind bounded, tested adapters,
+  with Oxidizer Fetch's `custom::create_builder` for the client pipeline.
+  `async-h1` is a possible Tokio-free HTTP alternative, but its
+  [2.3.4 dependency manifest](https://crates.io/api/v1/crates/async-h1/2.3.4/dependencies)
+  includes `async-global-executor`; it is not selected for this pure-Arty
+  design. Do not trade a Tokio bridge for another application executor.
+- **WebSockets:** [`async-tungstenite`](https://crates.io/crates/async-tungstenite)
+  with `default-features = false`, adapted to the same I/O/TLS streams without
+  enabling its Tokio or other runtime backends.
+- **Optional OTLP:** [`opentelemetry`](https://crates.io/crates/opentelemetry),
+  [`opentelemetry_sdk`](https://crates.io/crates/opentelemetry_sdk) and
+  [`opentelemetry-otlp`](https://crates.io/crates/opentelemetry-otlp), each
+  with `default-features = false`, plus
+  [`ureq`](https://crates.io/crates/ureq) as a custom HTTP client. Keep logs,
+  metrics and traces behind the existing `otlp` feature. Blocking export
+  stays off the request-measurement path and Arty workers, with bounded
+  support-thread lifetime and provider shutdown; it is not another async
+  runtime.
+- **MCP:** typed JSON-RPC 2.0 and Streamable HTTP/SSE handling for Starling's
+  exact methods, fixture capabilities and conformance rules across
+  `2025-03-26`, `2025-06-18`, `2025-11-25` and `2026-07-28`.
+  Remove rmcp rather than retain its unconditional Tokio dependency.
+- **Internal message generation:** [`prost-build`](https://crates.io/crates/prost-build)
+  + [`protox`](https://crates.io/crates/protox), retaining
+  [`prost`](https://crates.io/crates/prost) messages without tonic service
+  bindings or a system `protoc` dependency.
+
+Use Fetch's minimal dispatch pipeline: no retries, circuit breaker, hedging,
+redirects, proxy inheritance or payload/dependency telemetry. Neither Fetch's
+bundled transport nor hyper 1.10.1 meets the zero-Tokio constraint. HTTP/2
+and `wtx` are no longer needed for Starling's internal calls.
+
+### Internal flock transport: Protobuf over HTTP/1.1
+
+Replace only Starling's two internal Starling-to-Starling unary RPC
+transports. Keep the service/message declarations and field numbers in
+[`proto/flock.proto`](../../proto/flock.proto), compiling messages with
+`prost-build` + `protox`, without `tonic`, `tonic-prost`,
+`tonic-prost-build` or `wtx`:
+
+| HTTP/1.1 request | Protobuf request | Protobuf response |
+|---|---|---|
+| `POST /starling.flock.v1.Telemetry/CheckIn` | `Heartbeat` | `Receipt` |
+| `POST /starling.flock.v1.CheckCollector/Submit` | `CheckSubmission` | `Receipt` |
+
+Use `content-type: application/x-protobuf` for requests and successful
+responses, with one raw protobuf message in the body, not a gRPC envelope
+or JSON replacement. An empty encoded `Receipt` is valid. Bound headers,
+bodies, connection lifetime and deadlines; reject malformed messages,
+unsupported methods/content types and unknown routes. Define and test HTTP
+status-to-existing-error mapping without exposing payloads or error chains.
+No gRPC trailers, HTTP/2 framing or HTTP/2 engine is retained.
+
+Preserve the exact trust configuration: `STARLING_FLOCK_CA`,
+`STARLING_FLOCK_CERT` and `STARLING_FLOCK_KEY`. Numeric loopback may use
+plaintext HTTP; non-loopback fleet communication still requires HTTPS with
+mutual TLS. Do not relax CA, hostname or client-certificate checks, broaden
+plaintext admission or send flock credentials to MCP targets or exporters.
+Keep roster identity/incarnation/sequence handling, duplicate/stale/rejoin
+rules, heartbeat retry/drain behavior and finite collector campaign,
+worker-ID, revision/schema and idempotent-submission checks unchanged.
+Transport-level automatic retries remain disabled; existing application
+heartbeat retry policy is not a workload-request retry.
+
+**Trade-off:** this changes the internal bird-to-controller and
+worker-to-collector wire transport. Old gRPC birds/controllers and the new
+HTTP/1.1 binaries are **not wire-compatible across the cutover**. Upgrade
+each communicating fleet together; do not introduce a dual-protocol
+listener or compatibility fallback. In exchange, Starling eliminates
+HTTP/2/gRPC engine integration and maintenance completely. Protobuf data
+schemas, mTLS security and observational/result-only semantics remain.
+This is not a change to the external MCP protocol.
 
 ### Stage 1: engineer and prove the native path
 
-Start with published, maintained, runtime-independent building blocks rather
-than writing socket/TLS implementations: evaluate
-[`async-io`](https://github.com/smol-rs/async-io) /
-[`async-net`](https://github.com/smol-rs/async-net) for readiness-backed
-networking and [`futures-rustls`](https://github.com/rustls/futures-rustls)
-with rustls for TLS over futures I/O. Arty remains the application executor;
-do not introduce the smol executor just because its I/O crates are used.
-Audit reactor wakeups, cancellation, thread lifetime and shutdown under Arty.
+Implement a vertical slice: Arty tasks perform real fixture HTTP/SSE and
+HTTPS traffic through Fetch's custom transport, and two independent
+processes exchange `Heartbeat`/`CheckSubmission` messages through the exact
+HTTP/1.1 POST routes with mutual TLS. Compile the existing protobuf through
+`prost-build` + `protox` and test HTTP success/error handling, including the
+empty `Receipt`, independently of the old gRPC transport. Test loopback
+plaintext, non-loopback mTLS enforcement and invalid CA/name/client identity.
 
-Select a public runtime-independent HTTP/2 engine and test its adapter before
-replacing tonic. [WTX's manifest](https://github.com/c410-f3r/wtx/blob/main/wtx/Cargo.toml)
-provides a concrete candidate with separate HTTP/2/gRPC and optional Tokio
-features, not proof of interoperability or a preapproved dependency. Verify
-the published version's feature graph, maintenance, licensing, stream
-adapter and TLS/mTLS support. Prefer mature protocol engines; if a candidate
-fails, select and implement another supported public path, not a Tokio
-fallback. HTTP/1, SSE and WebSocket replacements need the same scrutiny.
-
-Implement a vertical slice: an Arty task performs real fixture HTTP/SSE and
-HTTPS traffic through the custom Fetch transport, and two independent
-processes exchange existing protobuf RPCs over HTTP/2 with mutual TLS.
-Use bounded buffers, cancellation and deadlines from the start. In the same
-stage, implement and test the typed MCP replacement or a demonstrably
-Tokio-free published SDK; merely replacing reqwest under rmcp cannot pass.
+Implement the typed MCP client and fixture for all four revisions and
+their conformance rules in this stage. Merely replacing reqwest under rmcp
+cannot pass. Audit reactor wakeups, cancellation, bounded buffers, deadlines,
+thread lifetime and shutdown while Arty remains the only application runtime.
 
 This feasibility gate is implementation sequencing, **not an approval
 blocker or a spike-only deliverable**. The worker must carry the working
 adapters into the full migration, resolve failed candidates and report exact
 engineering blockers honestly. A no-op I/O driver, canned response or
 dependency inventory is not a functioning transport. Do not claim Oxidizer
-already supplies native TCP/HTTP/gRPC.
+already supplies native TCP/HTTP; this design no longer requires gRPC.
 
 ### Stage 2: complete the application and protocol cutover
 
@@ -155,18 +242,24 @@ already supplies native TCP/HTTP/gRPC.
    JSON/SSE/error responses. Preserve every currently supported revision and
    its conformance semantics. No silent version/protocol fallback. Protocol
    replacement is in scope, but untested hand-written JSON loops or
-   incomplete HTTP/2/gRPC shortcuts are not substitutes for parity.
+   incomplete SSE/lifecycle handling are not substitutes for parity.
 4. Configure Fetch through its custom transport only, never its bundled
    Tokio transport. Explicitly disable retries, hedges, redirects, ambient
    proxies, caching, circuit breaker, payload logging and automatic
    dependency telemetry in both pipeline and transport. Supply TLS
    verification and bounded response/SSE handling, including failures and
    stalled streams. Setup/discovery stay outside measured requests.
-5. Explicitly disable Arty's monitor policy in production as well as tests.
+5. Cut over both internal endpoints to the HTTP/1.1 protobuf contract above
+   and replace tonic generation with `prost-build` + `protox`. Remove all
+   tonic/HTTP/2/gRPC/`wtx` dependencies, not just imports. Preserve mTLS,
+   roster and collector semantics; document the coordinated binary upgrade
+   and intentional internal wire incompatibility in the implementation
+   guide/changelog. Do not keep a legacy backend behind a feature.
+6. Explicitly disable Arty's monitor policy in production as well as tests.
    No Seismograph discovery socket, event recording or export by default.
    A future diagnostic opt-in needs separate review against
    [ADR-0005](0005-process-telemetry.md).
-6. Join/drain tasks and sessions, stop/reap children and shut down telemetry
+7. Join/drain tasks and sessions, stop/reap children and shut down telemetry
    before stopping the runtime and I/O substrate. Consider anyspawn only for
    a genuinely reusable Arty spawning boundary with explicit join errors.
    Consider `observed`, `tick`, `ohno` and `layered` individually; preserve
@@ -195,6 +288,10 @@ generation. The final lockfile and relevant dependency graphs must contain
 no Tokio packages, and no direct Tokio call sites may remain. Keep
 Tokio-coupled libraries out of dev dependencies too. Do not say **fully
 Tokio-free** before the zero-dependency and behavioral gates pass.
+Also verify that tonic service generators, hyper, `wtx` and HTTP/2/gRPC
+engines were eliminated rather than moved into build/dev or optional paths.
+Exercise the new HTTP/1.1 fleet wire contract and unchanged mTLS/admission
+semantics; do not require or claim old/new gRPC interoperability.
 
 Use crates.io dependencies only, commit the existing Cargo/npm lockfiles
 when changed, and preserve the pinned toolchain. No private, Git or local
@@ -234,7 +331,7 @@ launched or their work was accepted.
 
 | Worker | Exclusive ownership | Required result and boundary |
 |---|---|---|
-| Runtime (`feature/oxidizer-runtime`) | Runtime/bootstrap/runner/MCP and related `src` Rust modules, native transport/protocol adapters and cross-module call sites; existing Rust CLI tests except the examples registration below; **`Cargo.toml` and `Cargo.lock` exclusively**; `build.rs` only if strictly necessary; **`developer.md` exclusively**; `changelog.d/oxidizer-runtime.changed.md` if behavior is user-visible. | Own stages 1–3: engineer and test native network/TLS/HTTP/2 and typed MCP replacements first, then complete Arty-owned scheduling and all protocol/SDK/server/test/exporter replacements, disable monitor defaults and prove zero Tokio. No compatibility bridge; do not stop with a spike. Do not edit the examples worker's files. |
+| Runtime (`feature/oxidizer-runtime`) | Runtime/bootstrap/runner/MCP and related `src` Rust modules, native transport/protocol adapters and cross-module call sites; existing Rust CLI tests except the examples registration below; **`Cargo.toml` and `Cargo.lock` exclusively**; `build.rs` for `prost-build` + `protox` generation; **`developer.md` exclusively**; runtime-specific `tests/flock_containers.py` updates preserving its verification; `changelog.d/oxidizer-runtime.changed.md` for the wire cutover. | Own stages 1–3: engineer and test native network/TLS, internal HTTP/1.1 protobuf endpoints and typed MCP replacements first, then complete pure-Arty scheduling and all protocol/SDK/server/test/exporter replacements, disable monitor defaults and prove zero Tokio. Document the fleet wire break. No compatibility bridge; do not stop with a spike. Do not edit the examples worker's files. |
 | Examples (`docs/safe-public-examples`) | Explicit new synthetic fixture example files; `examples/README.md`; root `README.md`, `QUICKSTART.md`, `CONTRIBUTING.md` as needed; `.gitignore`, `.pre-commit-config.yaml`, `tests/contributor_hooks.py`; new `tests/cli/examples.rs`, plus only its one-line module registration in `tests/cli.rs` if needed; its own changelog fragment. | Publish safe bounded starter scenarios and instructions; validate tracked public examples and exercise once/asserted execution against the fixture. Prove an unsafe synthetic local path stays ignored and is rejected by the hook. No Cargo manifests, `src`, `developer.md` or ADR/index edits. |
 
 Merge the runtime change first only after zero-Tokio and parity gates, not
@@ -257,8 +354,13 @@ worker may expand ownership by editing the other's files without coordination.
 - **Macro-only adoption:** rejected because it can leave all meaningful
   scheduling on Tokio and does not satisfy runtime ownership or removal.
 - **Untested total rewrite:** replacing SDKs/protocol adapters is authorized,
-  but a cutover before native MCP/gRPC/server evidence is rejected. Dropping
+  but a cutover before native MCP/HTTP/TLS evidence is rejected. Dropping
   streaming, TLS, telemetry or cleanup is not compatibility.
+- **Preserve gRPC with a new HTTP/2 engine:** rejected for the two internal
+  unary endpoints. It adds HTTP/2/gRPC adapter and engine maintenance with
+  no external interoperability requirement to justify it. Protobuf over
+  HTTP/1.1 preserves message/security/collector semantics with less machinery,
+  at the explicit cost of a coordinated, wire-incompatible fleet cutover.
 - **Permanent selectable backends:** rejected for this migration. Use
   focused reversible commits, not an indefinite dual-runtime product
   selector and duplicated protocol implementations.
@@ -275,15 +377,21 @@ be explicit rather than silently relaxing it. There is no speed,
 resource-use or reliability improvement claim yet; comparable fixture
 measurements must precede any such claim.
 
-Preserve CLI/config/report/protobuf contracts and existing exit statuses.
+Preserve CLI/config/report/protobuf message contracts and existing exit
+statuses, while deliberately changing the internal fleet transport and
+requiring coordinated upgrades as described above.
 Keep [ADR-0002](0002-telemetry-is-not-dispatch.md)'s heartbeat observational:
 runtime workers are not permission to dispatch workloads through telemetry.
 Preserve histogram aggregation and setup exclusion from
 [ADR-0003](0003-percentiles-need-distributions.md), the result privacy boundary
 in [ADR-0004](0004-keep-payloads-out-of-results.md), and ADR-0005's default
 stderr schema, nonblocking request measurement, explicit OTLP opt-in,
-field allowlist and exporter shutdown. Dependency events must not bypass the
-facade. Preserve `init`/`validate` without exporters or target traffic.
+field allowlist and exporter shutdown. Preserve
+[ADR-0006](0006-versioned-conformance-evidence.md)'s stable rule IDs,
+revision/suite/verdict evidence and separate finite result-only campaigns;
+never turn the protobuf POSTs into dispatch. Dependency events must not
+bypass the facade. Preserve `init`/`validate` without exporters or target
+traffic.
 
 Implementation verification must record exact commands and actual outcomes:
 
@@ -318,8 +426,12 @@ Implementation verification must record exact commands and actual outcomes:
    `docker build --build-arg STARLING_FEATURES=otlp -t starling .`,
    `docker pull node:22-bookworm-slim`, then
    `python3 tests/flock_containers.py starling node:22-bookworm-slim`.
-   Preserve fleet mTLS admission/rejection, HTTPS protocol checks, certificate
-   failures and stale/rejoin behavior. Build the debug binary and run the
+   Preserve `tests/flock_containers.py` coverage while adapting its internal
+   fleet calls to protobuf over HTTP/1.1: mTLS admission/rejection, HTTPS MCP
+   revision checks, certificate failures, collector campaigns and stale/rejoin
+   behavior. Add route/content-type/protobuf/error and non-loopback plaintext
+   rejection cases; do not turn off security checks to accommodate the new
+   transport. Build the debug binary and run the
    documented browser suite (`npm run test:e2e` from `web`) for local controls,
    WebSocket disconnection/reconnection and offline reports. Run the macOS
    lifecycle/installed CLI path via CI if unavailable locally; report pending
@@ -344,3 +456,10 @@ Proposed 2026-12-04. Acceptance, deciding maintainer and public review reference
 are not recorded. Creating branches, dispatching implementation work or
 passing verification does not accept this record. This proposal does not
 supersede or imply acceptance of the earlier proposed ADRs.
+
+Amended 2026-12-04 after the user selected the simplified pure-Arty design:
+replace the earlier draft's HTTP/2/gRPC preservation and `wtx` candidate with
+Protobuf over HTTP/1.1 + mTLS for the two internal endpoints. Record the
+Tokio-free published-crate selections and intentional mixed-version wire
+break without relaxing zero Tokio, no bridges or ADR-0002–0006 invariants.
+Status remains Proposed; maintainer acceptance is not recorded.
