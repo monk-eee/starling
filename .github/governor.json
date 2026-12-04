@@ -1,0 +1,6 @@
+{
+  "base": "main",
+  "adr_dir": "docs/adr.d",
+  "min_free_gb": 25,
+  "agents_md_max_stale_commits": 50
+}
