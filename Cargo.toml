@@ -1,11 +1,30 @@
 [package]
 rust-version = "1.99"
-publish = false
-name = "starling"
+name = "starling-flock"
 version = "0.4.0"
 edition = "2024"
 license = "MIT"
 description = "MCP workload runner and live performance dashboard"
+repository = "https://github.com/monk-eee/starling"
+readme = "README.md"
+keywords = ["mcp", "benchmark", "load-testing", "conformance", "cli"]
+categories = ["command-line-utilities", "development-tools::testing"]
+include = [
+    "/Cargo.toml",
+    "/Cargo.lock",
+    "/build.rs",
+    "/src/**",
+    "/proto/flock.proto",
+    "/examples/local.yaml",
+    "/examples/local.toml",
+    "/web/dist/index.html",
+    "/README.md",
+    "/LICENSE",
+]
+
+[[bin]]
+name = "starling"
+path = "src/main.rs"
 
 [features]
 default = []

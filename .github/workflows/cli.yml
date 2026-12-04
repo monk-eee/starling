@@ -144,3 +144,29 @@ jobs:
         run: |
           docker pull node:22-bookworm-slim
           python3 tests/flock_containers.py starling-ci node:22-bookworm-slim
+
+  package:
+    name: Package (crates.io)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build embedded dashboard
+        run: |
+          npm --prefix web ci
+          npm --prefix web run build
+      - name: Verify crates.io package, clean install, and smoke checks
+        env:
+          RELEASE_TAG: ${{ github.ref_type == 'tag' && startsWith(github.ref_name, 'v') && github.ref_name || '' }}
+        run: |
+          python3 tests/package_smoke.py \
+            --tag "$RELEASE_TAG" \
+            --release-smoke-dir "$RUNNER_TEMP/package-release-smoke"
