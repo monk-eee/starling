@@ -9,10 +9,9 @@ without a host Rust toolchain, see [Linux container](#linux-container).
 
 ## Install the CLI
 
-Once `v0.5.0` is tagged and published to crates.io, install the `starling` CLI
-directly with Cargo and no Node.js or npm prerequisite (Rust 1.99+ and a native
-linker such as Xcode Command Line Tools on macOS or `build-essential` on
-Debian/Ubuntu):
+Install the `starling` CLI directly from crates.io with Cargo and no Node.js or
+npm prerequisite (Rust 1.99+ and a native linker such as Xcode Command Line
+Tools on macOS or `build-essential` on Debian/Ubuntu):
 
 ```sh
 cargo install --locked starling-flock
@@ -22,11 +21,11 @@ starling --version  # starling 0.5.0
 The crates.io package name is `starling-flock`; the installed executable is
 `starling`. The published crate bundles the prebuilt dashboard HTML.
 
-To build from a source checkout (once `v0.5.0` is tagged on
-[GitHub Releases](https://github.com/monk-eee/starling/releases), or from `main`
-beforehand), you need Git, [rustup](https://rustup.rs/) (Rust 1.99; the
-checkout pins [1.99.1](rust-toolchain.toml)), Node.js 22.12+ with npm, and a
-native linker. Build the web assets first: Cargo embeds them in the binary.
+To build from a source checkout (see
+[GitHub Releases](https://github.com/monk-eee/starling/releases) for tagged
+versions), you need Git, [rustup](https://rustup.rs/) (Rust 1.99; the checkout
+pins [1.99.1](rust-toolchain.toml)), Node.js 22.12+ with npm, and a native
+linker. Build the web assets first: Cargo embeds them in the binary.
 
 ```sh
 git clone --branch v0.5.0 https://github.com/monk-eee/starling.git
@@ -39,8 +38,8 @@ starling --version  # starling 0.5.0
 
 If `starling` is not found after installing, add Cargo's bin directory to
 your shell's `PATH` (usually `export PATH="$HOME/.cargo/bin:$PATH"`).
-To build from `main` before `v0.5.0` is tagged (or to build the development
-version), omit `--branch v0.5.0` when cloning.
+To build the development version from `main`, omit `--branch v0.5.0` when
+cloning.
 
 Once installed, the binary contains the dashboard, fixture and starter YAML.
 You do not need this checkout, Node.js, a second repository, or a collector
@@ -166,7 +165,8 @@ starling collect --demo-birds 2 --report fleet
 Open `one-shot/conformance.json` or `fleet/fleet-conformance.json`. The fixture
 advertises tools and prompts, not resources, so `catalog.resources` should be
 `skip`, **not** `pass`. The fleet command starts two independent processes on
-this host; each checks all four revisions and submits evidence over loopback gRPC.
+this host; each checks all four revisions and submits Protobuf evidence over
+loopback HTTP.
 To check your own hosted service without a file, set `MCP_URL` to its full
 endpoint (for example `https://mcp.example.test/mcp`) and run
 `starling check --url "$MCP_URL"`. The certificate must be trusted on the

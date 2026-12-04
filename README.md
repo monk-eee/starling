@@ -6,6 +6,11 @@
 
 # Starling
 
+[![crates.io](https://img.shields.io/crates/v/starling-flock.svg)](https://crates.io/crates/starling-flock)
+[![CI](https://github.com/monk-eee/starling/actions/workflows/cli.yml/badge.svg?branch=main&event=push)](https://github.com/monk-eee/starling/actions/workflows/cli.yml)
+[![Release](https://img.shields.io/github/v/release/monk-eee/starling)](https://github.com/monk-eee/starling/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 Load-test an **HTTP or HTTPS MCP server** and see which tools slow down or fail. Watch
 throughput, latency, and errors in the browser, then reopen the same dashboard
 as an offline HTML report. For compatibility rather than load, run a
@@ -17,10 +22,13 @@ as an offline HTML report. For compatibility rather than load, run a
 
 ## Quickstart
 
-With the [CLI installed](QUICKSTART.md#install-the-cli), start from any writable
-directory. No config, credentials, or external MCP service are needed:
+Install the `starling` binary from crates.io (package `starling-flock`, no
+Node.js required; see [source and Docker options](QUICKSTART.md#install-the-cli))
+and start from any writable directory. No config, credentials, or external MCP
+service are needed:
 
 ```sh
+cargo install --locked starling-flock
 starling demo --web --birds 2
 ```
 
@@ -82,7 +90,7 @@ run your scenario on that bird. Each bird writes its own report.
 
 The [container quickstart](QUICKSTART.md#linux-container) produces an offline
 report without publishing a port. To test two independent containerized birds
-checking in over gRPC, use the [developer walkthrough](developer.md#verify-two-linux-containers).
+checking in with Protobuf over HTTP/1.1, use the [developer walkthrough](developer.md#verify-two-linux-containers).
 
 ### Create your own workload
 
@@ -406,8 +414,8 @@ and [export settings](developer.md#process-telemetry).
 ## Development
 
 The [developer guide](developer.md) covers the build order, the path from a
-bird's gRPC heartbeat to the browser, and the Rust, browser, and container
-checks used to verify it.
+bird's flock telemetry heartbeat to the browser, and the Rust, browser, and
+container checks used to verify it.
 
 See [known gaps](developer.md#known-gaps) before treating a
 [roadmap requirement](docs/SPEC.md) as a shipped feature.
