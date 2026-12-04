@@ -1,4 +1,4 @@
-name: Release (crates.io)
+name: Release (crates.io + Homebrew)
 
 on:
   push:
@@ -26,11 +26,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Check tag format and manifest versions
+      - name: Check tag format, formula renderer, and manifest versions
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           echo "$RELEASE_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'
+          python3 -B tests/test_render_homebrew_formula.py
           python3 tests/package_smoke.py --tag "$RELEASE_TAG" --check-versions-only
       - name: Build embedded dashboard
         run: |
@@ -108,3 +109,208 @@ jobs:
           # --allow-dirty is required solely because web/dist/index.html is gitignored
           # and freshly built above; package_smoke.py already verified git status is clean.
           cargo publish --locked --allow-dirty
+
+  build-binaries:
+    name: Build binary (${{ matrix.target }})
+    needs: verify
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-latest
+            native: true
+          - target: x86_64-apple-darwin
+            os: macos-latest
+            native: false
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+            native: true
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+            native: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build embedded dashboard
+        run: |
+          npm --prefix web ci
+          npm --prefix web run build
+      - name: Build release binary
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          rustup target add "$TARGET"
+          cargo build --locked --release --target "$TARGET"
+      - name: Smoke-test native binary
+        if: matrix.native
+        env:
+          TARGET: ${{ matrix.target }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          version="${RELEASE_TAG#v}"
+          bin="$PWD/target/${TARGET}/release/starling"
+          actual="$("$bin" --version)"
+          test "$actual" = "starling ${version}"
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          (
+            cd "$work"
+            "$bin" init
+            "$bin" validate
+            "$bin" demo --duration 1s --report first-run 2>events.log || { cat events.log >&2; exit 1; }
+            test -s first-run/index.html
+            python3 -c '
+          import json
+          with open("first-run/summary.json", encoding="utf-8") as handle:
+              summary = json.load(handle)
+          assert summary["status"] == "completed", summary
+          assert summary["calls"]["count"] > 0 and summary["calls"]["failed"] == 0, summary
+          '
+          )
+      - name: Verify cross-compiled binary
+        if: ${{ !matrix.native }}
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          bin="$PWD/target/${TARGET}/release/starling"
+          test -x "$bin"
+          file "$bin" | grep -q 'x86_64'
+      - name: Package release tarball
+        env:
+          TARGET: ${{ matrix.target }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          version="${RELEASE_TAG#v}"
+          stage="$RUNNER_TEMP/stage-${TARGET}"
+          out="$RUNNER_TEMP/dist"
+          rm -rf "$stage" "$out"
+          mkdir -p "$stage" "$out"
+          cp "target/${TARGET}/release/starling" "$stage/starling"
+          chmod 755 "$stage/starling"
+          cp LICENSE README.md "$stage/"
+          COPYFILE_DISABLE=1 tar -czf "${out}/starling-${version}-${TARGET}.tar.gz" \
+            -C "$stage" starling LICENSE README.md
+          tar -tzf "${out}/starling-${version}-${TARGET}.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: ${{ runner.temp }}/dist/starling-*.tar.gz
+          if-no-files-found: error
+
+  release-assets:
+    name: Publish GitHub Release assets and update Homebrew tap
+    needs: [publish, build-binaries]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: ${{ runner.temp }}/release-assets
+          merge-multiple: true
+      - name: Generate SHA256SUMS.txt and render Homebrew formula
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          version="${RELEASE_TAG#v}"
+          assets="$RUNNER_TEMP/release-assets"
+          (
+            cd "$assets"
+            LC_ALL=C sha256sum starling-"${version}"-*.tar.gz > SHA256SUMS.txt
+            cat SHA256SUMS.txt
+          )
+          python3 -B tests/render_homebrew_formula.py \
+            --version "$version" \
+            --repo "$GITHUB_REPOSITORY" \
+            --checksums "$assets/SHA256SUMS.txt" \
+            --output "$assets/starling.rb"
+          cat "$assets/starling.rb"
+      - name: Publish GitHub Release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          version="${RELEASE_TAG#v}"
+          assets="$RUNNER_TEMP/release-assets"
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              "$assets"/starling-"${version}"-*.tar.gz \
+              "$assets/SHA256SUMS.txt" \
+              "$assets/starling.rb" \
+              --clobber
+          else
+            gh release create "$RELEASE_TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              "$assets"/starling-"${version}"-*.tar.gz \
+              "$assets/SHA256SUMS.txt" \
+              "$assets/starling.rb" \
+              --title "$RELEASE_TAG" \
+              --generate-notes
+          fi
+      - name: Update monk-eee/homebrew-tap formula
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          if [ -z "${HOMEBREW_TAP_TOKEN:-}" ]; then
+            echo "HOMEBREW_TAP_TOKEN secret is not set; skipping automatic update of monk-eee/homebrew-tap."
+            echo "Rendered formula was uploaded as starling.rb on GitHub Release ${RELEASE_TAG}."
+            echo "To automate tap updates, add repository secret HOMEBREW_TAP_TOKEN (fine-grained PAT with Contents: Read and write on monk-eee/homebrew-tap), or copy starling.rb to Formula/starling.rb in monk-eee/homebrew-tap."
+            exit 0
+          fi
+
+          version="${RELEASE_TAG#v}"
+          formula="$RUNNER_TEMP/release-assets/starling.rb"
+          export GH_TOKEN="$HOMEBREW_TAP_TOKEN"
+
+          existing_json="$RUNNER_TEMP/tap-existing.json"
+          existing_sha=""
+          if gh api "repos/monk-eee/homebrew-tap/contents/Formula/starling.rb?ref=main" >"$existing_json" 2>/dev/null; then
+            status="$(python3 -c '
+          import base64, json, pathlib, sys
+          existing = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+          current = base64.b64decode(existing.get("content", "")).decode("utf-8")
+          desired = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")
+          print("same" if current == desired else existing["sha"])
+          ' "$existing_json" "$formula")"
+            if [ "$status" = "same" ]; then
+              echo "monk-eee/homebrew-tap Formula/starling.rb is already up to date for ${version}."
+              exit 0
+            fi
+            existing_sha="$status"
+          fi
+
+          python3 -c '
+          import base64, json, pathlib, sys
+          payload = {
+              "message": f"starling {sys.argv[2]}",
+              "content": base64.b64encode(pathlib.Path(sys.argv[1]).read_bytes()).decode("ascii"),
+              "branch": "main",
+          }
+          if sys.argv[3]:
+              payload["sha"] = sys.argv[3]
+          print(json.dumps(payload))
+          ' "$formula" "$version" "$existing_sha" \
+            | gh api --method PUT "repos/monk-eee/homebrew-tap/contents/Formula/starling.rb" --input - >/dev/null
+          echo "Updated monk-eee/homebrew-tap Formula/starling.rb for ${version}."

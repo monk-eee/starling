@@ -22,13 +22,14 @@ as an offline HTML report. For compatibility rather than load, run a
 
 ## Quickstart
 
-Install the `starling` binary from crates.io (package `starling-flock`, no
-Node.js required; see [source and Docker options](QUICKSTART.md#install-the-cli))
-and start from any writable directory. No config, credentials, or external MCP
-service are needed:
+Install the `starling` binary via Homebrew (`monk-eee/homebrew-tap`) or from
+crates.io (package `starling-flock`, no Node.js required; see
+[source and Docker options](QUICKSTART.md#install-the-cli)) and start from any
+writable directory. No config, credentials, or external MCP service are needed:
 
 ```sh
-cargo install --locked starling-flock
+brew install monk-eee/tap/starling      # macOS / Linux (v0.5.0 builds from crates.io; v0.5.1+ use prebuilt binaries)
+cargo install --locked starling-flock   # any platform with Rust 1.99+
 starling demo --web --birds 2
 ```
 

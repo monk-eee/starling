@@ -9,9 +9,21 @@ without a host Rust toolchain, see [Linux container](#linux-container).
 
 ## Install the CLI
 
-Install the `starling` CLI directly from crates.io with Cargo and no Node.js or
-npm prerequisite (Rust 1.99+ and a native linker such as Xcode Command Line
-Tools on macOS or `build-essential` on Debian/Ubuntu):
+On macOS or Linux with [Homebrew](https://brew.sh/), install `starling` from
+[`monk-eee/homebrew-tap`](https://github.com/monk-eee/homebrew-tap):
+
+```sh
+brew install monk-eee/tap/starling
+starling --version  # starling 0.5.0
+```
+
+For `v0.5.0`, the tap builds from the bundled crates.io archive with no Node.js
+prerequisite. Releases from `v0.5.1` onward publish prebuilt macOS and Linux
+tarballs (`aarch64` and `x86_64`) on GitHub Releases for fast binary installs.
+
+You can also install `starling` directly from crates.io with Cargo and no
+Node.js or npm prerequisite (Rust 1.99+ and a native linker such as Xcode
+Command Line Tools on macOS or `build-essential` on Debian/Ubuntu):
 
 ```sh
 cargo install --locked starling-flock
