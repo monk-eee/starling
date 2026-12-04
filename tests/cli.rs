@@ -13,6 +13,8 @@ const SAMPLE: &str = include_str!("../examples/local.toml");
 
 #[path = "cli/conformance.rs"]
 mod conformance;
+#[path = "cli/examples.rs"]
+mod examples;
 #[path = "cli/protocol.rs"]
 mod protocol;
 #[path = "cli/telemetry.rs"]

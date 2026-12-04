@@ -117,7 +117,9 @@ Save it as `questions.yaml` in terminal 2's working directory. The demo
 download already points to terminal 1's fixture, so no additional server is
 needed. Change the question in `tasks[].arguments.text` for an `echo` case,
 or set the target, methods, arguments, and assertions for a different
-test service you control. See the [annotated example](examples/local.yaml).
+test service you control. See the [annotated example](examples/local.yaml) and
+the [public examples guide](examples/README.md) (including a once-per-case
+assertion suite and a bounded performance gate).
 
 ```sh
 starling validate --config questions.yaml

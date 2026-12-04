@@ -13,7 +13,10 @@
 /starling.yml
 /starling.toml
 
-# Only the built-in fixture workloads belong in Git.
+# Only the reviewed built-in fixture examples and their guide belong in Git.
 /examples/*
+!/examples/README.md
+!/examples/case-assertions.yaml
 !/examples/local.toml
 !/examples/local.yaml
+!/examples/performance-gate.yaml
