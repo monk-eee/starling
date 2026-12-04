@@ -6,6 +6,42 @@ versions are available from [GitHub Releases](https://github.com/monk-eee/starli
 
 ## Unreleased
 
+## 0.5.0 - 2026-12-04
+
+### Added
+
+- Starling is now prepared for crates.io publication as `starling-flock`,
+  installing the `starling` CLI binary (`cargo install --locked starling-flock`
+  once the `v0.5.0` release tag is published) with no Node.js or npm
+  prerequisite at install time. `Cargo.toml` defines an explicit `include`
+  allowlist that bundles the freshly built `web/dist/index.html` dashboard and
+  public fixture examples while excluding local workloads, keys, and
+  `web/node_modules/`. CI verifies `.crate` packaging and installs from the
+  packed archive without Node.js, and the tag-driven
+  [release workflow](.github/workflows/release.yml) publishes `starling-flock`
+  to crates.io via Trusted Publishing (OIDC).
+- Added two safe, synthetic built-in fixture examples
+  ([examples/case-assertions.yaml](examples/case-assertions.yaml) for
+  once-per-case `assert_match` verification and
+  [examples/performance-gate.yaml](examples/performance-gate.yaml) for a
+  low-load conformance and performance gate) plus
+  [examples/README.md](examples/README.md) with copy-paste commands for
+  starting the fixture, validating offline, running with fresh report
+  directories, and keeping local workloads out of Git.
+
+### Changed
+
+- Starling now runs natively on the Oxidizer Arty async runtime with zero Tokio
+  dependencies across default, optional (`otlp`), build, and test graphs.
+  Streamable HTTP MCP traffic uses a minimal dispatch-only Oxidizer `fetch`
+  custom transport over native HTTP/1.1 and `rustls` (preserving all four
+  supported MCP revisions, SSE streaming, bounded response limits, and no
+  implicit retries, redirects, proxies, or payload telemetry). Internal
+  Starling-to-Starling bird telemetry and conformance collection
+  ([proto/flock.proto](proto/flock.proto)) now use Protobuf over HTTP/1.1 with
+  mutual TLS on non-loopback listeners; upgrade controllers and birds together
+  when connecting across hosts.
+
 ## 0.4.0 - 2026-11-24
 
 ### Added

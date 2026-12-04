@@ -20,3 +20,8 @@
 !/examples/local.toml
 !/examples/local.yaml
 !/examples/performance-gate.yaml
+
+# Local environment files may hold secrets or tokens.
+.env
+.env.*
+!.env.example
