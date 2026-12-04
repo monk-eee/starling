@@ -1,0 +1,112 @@
+# Once-per-case assertion suite against Starling's built-in loopback fixture.
+#
+# Quick start:
+#   Terminal 1: starling fixture
+#   Terminal 2: starling validate --config examples/case-assertions.yaml
+#               starling run --config examples/case-assertions.yaml --headless --report out/case-assertions
+#
+# Only test MCP servers you own or have explicit permission to test.
+# Never put credentials, secrets, or private prompts in shared files or public labels
+# (run.name, task.name, task.title, assert_match.label).
+
+run:
+  name: Fixture case assertions
+  mode: once
+  duration: 15s  # Deadline; once mode finishes as soon as all cases complete.
+  seed: 42
+
+target:
+  url: http://127.0.0.1:8081/mcp
+  protocol: "2025-11-25"
+
+load:
+  users: 1
+  threads: 1
+  wait: 0
+  timeout: 3s
+
+tasks:
+  # Each once-mode case requires weight 1 and runs exactly once.
+  - name: service-status
+    title: Fixture status tool reports readiness
+    method: tools/call
+    tool: status
+    weight: 1
+    assert_exists: /content/0/text
+    assert_match:
+      label: Text block equals ready
+      path: /content
+      first: 5
+      all:
+        - path: /type
+          matches: ['^text$']
+        - path: /text
+          matches: ['^ready$']
+
+  - name: echo-plain
+    title: Fixture echo returns expected plain text
+    method: tools/call
+    tool: echo
+    weight: 1
+    arguments:
+      text: "Starling fixture ready for checks."
+    assert_exists: /content/0/text
+    assert_match:
+      label: Text block contains the expected phrase
+      path: /content
+      first: 5
+      all:
+        - path: /type
+          matches: ['^text$']
+        - path: /text
+          matches: ['starling fixture', 'ready for checks']
+
+  - name: echo-markdown
+    title: Markdown normalization strips inline code and link URLs
+    method: tools/call
+    tool: echo
+    weight: 1
+    arguments:
+      text: "See the [Quickstart](https://example.invalid/quickstart) and run `starling validate` first."
+    assert_exists: /content/0/text
+    assert_match:
+      label: Normalized text matches without backticks or URLs
+      path: /content
+      first: 5
+      all:
+        - path: /type
+          matches: ['^text$']
+        - path: /text
+          markdown: true
+          matches: ['see the quickstart', 'run starling validate first']
+
+  - name: list-tools
+    title: Tool catalog advertises the echo tool
+    method: tools/list
+    weight: 1
+    assert_exists: /tools/0/name
+    assert_match:
+      label: Echo appears within the first five tools
+      path: /tools
+      first: 5
+      all:
+        - path: /name
+          matches: ['^echo$']
+
+  - name: ask-prompt
+    title: Fixture ask prompt echoes the user question
+    method: prompts/get
+    prompt: ask
+    weight: 1
+    arguments:
+      question: "How do I validate a workload offline?"
+    assert_exists: /messages/0/content/text
+    assert_match:
+      label: User prompt message includes the question text
+      path: /messages
+      first: 5
+      all:
+        - path: /role
+          matches: ['^user$']
+        - path: /content/text
+          matches: ['validate a workload offline']
