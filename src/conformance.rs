@@ -1,22 +1,19 @@
 use std::{path::PathBuf, time::Duration};
 
 use anyhow::{Result, ensure};
+use arty::task::Scheduler;
+use async_net::TcpListener;
 use clap::Args;
-use rmcp::{
-    ServiceError,
-    model::{ClientRequest, ErrorCode, ResultType, ServerResult},
-};
 use serde::{Deserialize, Serialize};
-use tokio::{net::TcpListener, time::timeout};
 use url::Url;
 
 use crate::{
     config::{Config, DEFAULT_PATH, Protocol, StartOptions, Target},
     fixture,
     flock::bird_id,
-    mcp::Session,
+    mcp::{McpError, Session},
     metrics::Outcome,
-    report,
+    report, rt,
 };
 
 const SCHEMA: u32 = 1;
@@ -274,7 +271,7 @@ impl WorkerReport {
                             .iter()
                             .all(|r| r.evidence == Evidence::StartupNotEstablished);
                 };
-                p.requested.accepts(&actual.revision)
+                p.requested.accepts(actual.revision.as_str())
                     && start
                         == if p.requested == Protocol::Auto {
                             Evidence::AutoNegotiated
@@ -319,54 +316,66 @@ fn spec_link(requested: Protocol, negotiated: Option<Protocol>) -> Option<String
 }
 
 async fn catalog(session: &Session, rule: Rule, require_hints: bool) -> Evidence {
-    let peer = session.peer();
-    let caps = &peer.peer_info().expect("established session").capabilities;
-    let request = match rule {
-        Rule::Tools if caps.tools.is_some() => ClientRequest::ListToolsRequest(Default::default()),
-        Rule::Prompts if caps.prompts.is_some() => {
-            ClientRequest::ListPromptsRequest(Default::default())
+    let caps = session.capabilities();
+    let (kind, ttl, scope) = match rule {
+        Rule::Tools => {
+            if caps.tools.is_none() {
+                return Evidence::NotAdvertised;
+            }
+            match session.list_tools().await {
+                Ok(page) => {
+                    if page.tools.iter().any(|t| {
+                        t.input_schema.get("type").and_then(|v| v.as_str()) != Some("object")
+                    }) {
+                        return Evidence::InvalidToolSchema;
+                    }
+                    (page.result_type, page.ttl_ms, page.cache_scope)
+                }
+                Err(e) => return map_catalog_error(e),
+            }
         }
-        Rule::Resources if caps.resources.is_some() => {
-            ClientRequest::ListResourcesRequest(Default::default())
+        Rule::Prompts => {
+            if caps.prompts.is_none() {
+                return Evidence::NotAdvertised;
+            }
+            match session.list_prompts().await {
+                Ok(p) => (p.result_type, p.ttl_ms, p.cache_scope),
+                Err(e) => return map_catalog_error(e),
+            }
         }
-        Rule::Tools | Rule::Prompts | Rule::Resources => return Evidence::NotAdvertised,
+        Rule::Resources => {
+            if caps.resources.is_none() {
+                return Evidence::NotAdvertised;
+            }
+            match session.list_resources().await {
+                Ok(p) => {
+                    if p.resources.iter().any(|r| Url::parse(&r.uri).is_err()) {
+                        return Evidence::InvalidResourceUri;
+                    }
+                    (p.result_type, p.ttl_ms, p.cache_scope)
+                }
+                Err(e) => return map_catalog_error(e),
+            }
+        }
         Rule::Lifecycle | Rule::Close => unreachable!("not a catalog rule"),
-    };
-    let (kind, ttl, scope) = match (rule, peer.send_request(request).await) {
-        (Rule::Tools, Ok(ServerResult::ListToolsResult(page))) => {
-            if page
-                .tools
-                .iter()
-                .any(|t| t.input_schema.get("type").and_then(|v| v.as_str()) != Some("object"))
-            {
-                return Evidence::InvalidToolSchema;
-            }
-            (page.result_type, page.ttl_ms, page.cache_scope)
-        }
-        (Rule::Prompts, Ok(ServerResult::ListPromptsResult(p))) => {
-            (p.result_type, p.ttl_ms, p.cache_scope)
-        }
-        (Rule::Resources, Ok(ServerResult::ListResourcesResult(p))) => {
-            if p.resources.iter().any(|r| Url::parse(&r.uri).is_err()) {
-                return Evidence::InvalidResourceUri;
-            }
-            (p.result_type, p.ttl_ms, p.cache_scope)
-        }
-        (_, Ok(ServerResult::InputRequiredResult(_))) => return Evidence::InputRequired,
-        (_, Ok(_) | Err(ServiceError::UnexpectedResponse)) => return Evidence::WrongResponse,
-        (_, Err(ServiceError::McpError(e))) if e.code == ErrorCode::METHOD_NOT_FOUND => {
-            return Evidence::MethodMissing;
-        }
-        (_, Err(ServiceError::McpError(_))) => return Evidence::RpcError,
-        (_, Err(ServiceError::Timeout { .. })) => return Evidence::Timeout,
-        (_, Err(_)) => return Evidence::TransportError,
     };
     if !require_hints {
         Evidence::CatalogPage
-    } else if kind == Some(ResultType::COMPLETE) && ttl.is_some() && scope.is_some() {
+    } else if kind.as_deref() == Some("complete") && ttl.is_some() && scope.is_some() {
         Evidence::CatalogPageWithCacheHints
     } else {
         Evidence::MissingCompletionFields
+    }
+}
+
+fn map_catalog_error(error: McpError) -> Evidence {
+    match error {
+        McpError::InputRequired => Evidence::InputRequired,
+        McpError::Protocol | McpError::ProtocolVersion => Evidence::WrongResponse,
+        McpError::MethodNotFound => Evidence::MethodMissing,
+        McpError::RpcError => Evidence::RpcError,
+        McpError::Timeout => Evidence::Timeout,
+        McpError::Transport => Evidence::TransportError,
     }
 }
 
@@ -374,7 +383,7 @@ async fn profile(mut target: Target, requested: Protocol, limit: Duration) -> Pr
     target.protocol = requested;
     let mut negotiated = None;
     let mut checks = Vec::new();
-    let opened = timeout(limit, Session::open(&target, &[], limit))
+    let opened = rt::timeout(limit, Session::open(&target, &[], limit))
         .await
         .unwrap_or(Err(Outcome::Timeout));
     match opened {
@@ -403,7 +412,7 @@ async fn profile(mut target: Target, requested: Protocol, limit: Duration) -> Pr
             {
                 checks.push(Finding::new(
                     rule,
-                    timeout(limit, catalog(&s, rule, standard.require_catalog_hints))
+                    rt::timeout(limit, catalog(&s, rule, standard.require_catalog_hints))
                         .await
                         .unwrap_or(Evidence::Timeout),
                 ));
@@ -463,7 +472,7 @@ pub async fn inspect(cfg: &Config, revisions: &[Protocol], bird: &str) -> Worker
 }
 
 impl Check {
-    pub async fn run(self) -> Result<()> {
+    pub async fn run(self, scheduler: Scheduler) -> Result<()> {
         let bird = self.id.as_deref().unwrap_or("local");
         let options = StartOptions {
             endpoint: self.endpoint,
@@ -492,7 +501,7 @@ impl Check {
         let dir = report::reserve(self.report)?;
         let probe = inspect(&cfg, &revisions, bird);
         let result = if let Some(listener) = listener {
-            fixture::alongside(listener, async { Ok(probe.await) }).await?
+            fixture::alongside(scheduler, listener, async { Ok(probe.await) }).await?
         } else {
             probe.await
         };

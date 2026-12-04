@@ -9,37 +9,38 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use arty::task::Scheduler;
+use async_process::Command;
 use clap::Args;
+use futures_util::{
+    FutureExt,
+    stream::{FuturesUnordered, StreamExt},
+};
+use prost::Message as _;
 use serde_json::json;
-use tokio::{process::Command, sync::watch, task::JoinSet};
-use tokio_util::sync::CancellationToken;
-use tonic::{Request, Response, Status};
 use url::Url;
 
 use crate::{
     bird,
     config::Protocol,
     conformance::{SUITE, Selection, Verdict, WorkerReport},
-    flock::{
-        self, Hub,
-        rpc::{
-            CheckSubmission, Receipt, check_collector_client::CheckCollectorClient,
-            check_collector_server::CheckCollector,
-        },
-    },
+    flock::{self, Hub, RpcStatus, SUBMIT_PATH, rpc::CheckSubmission},
     report,
+    rt::{self, CancelToken, WatchSender, watch_channel},
 };
 
 #[cfg(test)]
 mod tests;
 
 pub async fn submit(home: &Url, campaign: String, result: &WorkerReport) -> Result<()> {
-    let mut client = CheckCollectorClient::new(bird::channel(home)?);
+    let client = bird::FlockClient::connect(home)?;
+    let payload = CheckSubmission {
+        campaign,
+        report_json: serde_json::to_vec(result)?,
+    }
+    .encode_to_vec();
     client
-        .submit(CheckSubmission {
-            campaign,
-            report_json: serde_json::to_vec(result)?,
-        })
+        .post_proto(SUBMIT_PATH, &payload)
         .await
         .context("submitting conformance report")?;
     Ok(())
@@ -53,29 +54,27 @@ struct Plan {
     revisions: Vec<Protocol>,
     deadline: Instant,
     accepting: Mutex<bool>,
-    reports: watch::Sender<BTreeMap<String, WorkerReport>>,
+    reports: WatchSender<BTreeMap<String, WorkerReport>>,
 }
 
-#[tonic::async_trait]
-impl CheckCollector for Inbox {
-    async fn submit(&self, req: Request<CheckSubmission>) -> Result<Response<Receipt>, Status> {
-        let submission = req.into_inner();
+impl Inbox {
+    pub fn accept(&self, submission: CheckSubmission) -> Result<(), RpcStatus> {
         if submission.campaign != self.0.campaign {
-            return Err(Status::failed_precondition("different campaign"));
+            return Err(RpcStatus::failed_precondition("different campaign"));
         }
         let report: WorkerReport = serde_json::from_slice(&submission.report_json)
-            .map_err(|_| Status::invalid_argument("invalid conformance report"))?;
+            .map_err(|_| RpcStatus::invalid_argument("invalid conformance report"))?;
         if !self.0.expected.contains(&report.bird_id) {
-            return Err(Status::permission_denied("unexpected worker"));
+            return Err(RpcStatus::permission_denied("unexpected worker"));
         }
         if !report.validate_for(&self.0.revisions) {
-            return Err(Status::invalid_argument(
+            return Err(RpcStatus::invalid_argument(
                 "incomplete or incompatible check evidence",
             ));
         }
         let accepting = self.0.accepting.lock().expect("check inbox lock");
         if !*accepting || Instant::now() >= self.0.deadline {
-            return Err(Status::failed_precondition("campaign has ended"));
+            return Err(RpcStatus::failed_precondition("campaign has ended"));
         }
         let mut conflict = false;
         self.0.reports.send_if_modified(|reports| {
@@ -87,11 +86,11 @@ impl CheckCollector for Inbox {
             true
         });
         if conflict {
-            return Err(Status::already_exists(
+            return Err(RpcStatus::already_exists(
                 "different report already submitted for this worker",
             ));
         }
-        Ok(Response::new(Receipt {}))
+        Ok(())
     }
 }
 
@@ -115,7 +114,11 @@ pub struct Collect {
 }
 
 impl Collect {
-    pub async fn run(self, signal: impl Future<Output = Result<()>>) -> Result<()> {
+    pub async fn run(
+        self,
+        scheduler: Scheduler,
+        signal: impl Future<Output = Result<()>>,
+    ) -> Result<()> {
         let revisions = self.selection.resolve(&Protocol::all())?;
         ensure!(
             !revisions.contains(&Protocol::Auto),
@@ -140,7 +143,7 @@ impl Collect {
         );
         let dir = report::reserve(self.report)?;
         let campaign = format!("{:032x}", fastrand::u128(..));
-        let (reports, mut feed) = watch::channel(BTreeMap::new());
+        let (reports, mut feed) = watch_channel(BTreeMap::new());
         let deadline = Instant::now() + Duration::from_secs(self.deadline_secs);
         let plan = Arc::new(Plan {
             campaign,
@@ -150,13 +153,19 @@ impl Collect {
             deadline,
             accepting: Mutex::new(true),
         });
-        let stop = CancellationToken::new();
+        let stop = CancelToken::new();
         let _guard = stop.clone().drop_guard();
-        let mut server =
-            tokio::spawn(hub.serve_with_checks(stop.clone(), Some(Inbox(plan.clone()))));
+        let server_stop = stop.clone();
+        let server_inbox = Inbox(plan.clone());
+        let server_sched = scheduler.clone();
+        let mut server = scheduler
+            .spawn(move |_| hub.serve_with_checks(server_sched, server_stop, Some(server_inbox)))
+            .fuse();
         println!("Check collector: {home}");
         println!("Check campaign: {}", plan.campaign);
-        let mut children = JoinSet::new();
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+        let child_stop = CancelToken::new();
+        let mut children = FuturesUnordered::new();
         if self.demo_birds.is_some() {
             let exe = std::env::current_exe()?;
             let versions = plan
@@ -187,11 +196,24 @@ impl Collect {
                     .spawn()
                     .context("starting conformance worker")?;
                 let id = id.clone();
-                children.spawn(async move { (id, child.wait().await) });
+                let cancel = child_stop.clone();
+                children.push(scheduler.spawn(move |_| async move {
+                    let wait = child.status();
+                    let stopped = cancel.cancelled();
+                    futures_util::pin_mut!(wait, stopped);
+                    match futures_util::future::select(wait, stopped).await {
+                        futures_util::future::Either::Left((status, _)) => (id, status),
+                        futures_util::future::Either::Right(((), _)) => {
+                            let _ = child.kill();
+                            (id, child.status().await)
+                        }
+                    }
+                }));
             }
         }
-        let deadline = tokio::time::sleep_until(deadline.into());
-        tokio::pin!(deadline, signal);
+        let deadline_fut = rt::sleep_until(deadline).fuse();
+        let signal = signal.fuse();
+        futures_util::pin_mut!(deadline_fut, signal);
         let mut worker_errors = Vec::new();
         let finish_reason = loop {
             if children.is_empty()
@@ -203,22 +225,28 @@ impl Collect {
                     "workers_exited"
                 };
             }
-            tokio::select! {
-                res=&mut server => {res??;anyhow::bail!("check collector stopped unexpectedly");}
-                _=&mut deadline => break "deadline",
-                res=&mut signal => {res?;break "interrupted";}
-                changed=feed.changed()=>{changed?;}
-                Some(res)=children.join_next(), if !children.is_empty()=>{
-                    let (id,exit)=res?;
-                    if !exit?.success() {worker_errors.push(id);}
+            futures_util::select! {
+                res = server => {
+                    res.context("check collector task terminated")??;
+                    anyhow::bail!("check collector stopped unexpectedly");
+                }
+                _ = deadline_fut => break "deadline",
+                res = signal => { res?; break "interrupted"; }
+                changed = feed.changed().fuse() => { changed?; }
+                item = children.select_next_some() => {
+                    let (id, exit) = item.context("conformance worker task terminated")?;
+                    if !exit?.success() {
+                        worker_errors.push(id);
+                    }
                 }
             }
         };
         *plan.accepting.lock().expect("check inbox lock") = false;
         let received = feed.borrow().clone();
-        children.shutdown().await;
+        child_stop.cancel();
+        while children.next().await.is_some() {}
         stop.cancel();
-        server.await??;
+        server.await.context("check collector task terminated")??;
         let missing: Vec<_> = plan
             .expected
             .iter()

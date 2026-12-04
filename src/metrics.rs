@@ -14,6 +14,7 @@ pub enum Outcome {
     ToolError,
     Assertion,
     Timeout,
+    #[allow(dead_code)]
     Cancelled,
 }
 

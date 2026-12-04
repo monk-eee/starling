@@ -27,7 +27,7 @@ fn reconnects_do_not_duplicate_birds_or_freshen_replayed_counts() {
     assert!(!flock.view(at + STALE)[0].stale);
     assert_eq!(
         flock.record(pulse(2, 1, 0), at + STALE).unwrap_err().code(),
-        tonic::Code::AlreadyExists
+        RpcCode::AlreadyExists
     );
     flock.record(pulse(2, 1, 0), at + 2 * STALE).unwrap();
     assert_eq!(flock.view(at + 2 * STALE)[0].requests, 0);

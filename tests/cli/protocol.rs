@@ -1,10 +1,4 @@
 use super::*;
-use axum::{
-    Json, Router,
-    http::{HeaderMap, StatusCode},
-    response::IntoResponse,
-    routing::post,
-};
 use serde_json::json;
 use std::sync::mpsc;
 
@@ -20,46 +14,103 @@ enum Pages {
     NoHints,
     InvalidSchema,
     Slow,
+    Sse,
 }
 
 // A fixed legacy revision makes the peer refuse discovery and counter-offer that revision at initialize.
 async fn wire_peer(
+    scheduler: &arty::task::Scheduler,
     legacy_only: Option<&'static str>,
     pages: Pages,
-) -> (String, mpsc::Receiver<Seen>, tokio::task::JoinHandle<()>) {
+) -> (String, mpsc::Receiver<Seen>, TestServer) {
     let (tx, rx) = mpsc::channel();
-    let app = Router::new().route("/mcp", post(move |headers: HeaderMap, Json(msg): Json<Value>| {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let server = spawn_test_http(scheduler, listener, move |req| {
         let tx = tx.clone();
         async move {
+            let msg: Value = serde_json::from_slice(&req.body).unwrap();
             let method = msg["method"].as_str().unwrap();
-            let version = msg["params"]["protocolVersion"].as_str()
-                .or_else(|| msg["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"].as_str());
+            let version = msg["params"]["protocolVersion"].as_str().or_else(|| {
+                msg["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"].as_str()
+            });
             tx.send(Seen {
-                method: method.to_owned(), version: version.map(str::to_owned),
-                header: headers.get("mcp-protocol-version").map(|v| v.to_str().unwrap().to_owned()),
-            }).unwrap();
+                method: method.to_owned(),
+                version: version.map(str::to_owned),
+                header: req
+                    .headers
+                    .get("mcp-protocol-version")
+                    .map(|v| v.to_str().unwrap().to_owned()),
+            })
+            .unwrap();
             let id = &msg["id"];
             let result = match method {
-                "server/discover" if legacy_only.is_none() => json!({"resultType":"complete", "supportedVersions":["2026-07-28"],
-                    "capabilities":{"tools":{}}, "ttlMs":0, "cacheScope":"private"}),
-                "initialize" => json!({"protocolVersion": legacy_only.or(version).unwrap(), "capabilities":{"tools":{}},
-                    "serverInfo":{"name":"fixture","version":"1"}}),
-                "notifications/initialized" => return StatusCode::ACCEPTED.into_response(),
+                "server/discover" if legacy_only.is_none() => json!({
+                    "resultType":"complete",
+                    "supportedVersions":["2026-07-28"],
+                    "capabilities":{"tools":{}},
+                    "ttlMs":0,
+                    "cacheScope":"private"
+                }),
+                "initialize" => json!({
+                    "protocolVersion": legacy_only.or(version).unwrap(),
+                    "capabilities":{"tools":{}},
+                    "serverInfo":{"name":"fixture","version":"1"}
+                }),
+                "notifications/initialized" => {
+                    return TestHttpResp {
+                        status: StatusCode::ACCEPTED,
+                        content_type: "application/json",
+                        body: Vec::new(),
+                    };
+                }
                 "tools/list" if pages == Pages::Slow => {
-                    tokio::time::sleep(Duration::from_secs(4)).await;
+                    sleep(Duration::from_secs(4)).await;
                     json!({"tools":[]})
                 }
-                "tools/list" if pages == Pages::InvalidSchema => json!({"tools":[{"name":"PRIVATE_TOOL","description":"PRIVATE_CONTENT","inputSchema":{"type":"array"}}]}),
-                "tools/list" if version == Some("2026-07-28") && pages == Pages::Valid => json!({"tools":[], "resultType":"complete", "ttlMs":0, "cacheScope":"private"}),
+                "tools/list" if pages == Pages::InvalidSchema => json!({
+                    "tools":[{"name":"PRIVATE_TOOL","description":"PRIVATE_CONTENT","inputSchema":{"type":"array"}}]
+                }),
+                "tools/list"
+                    if version == Some("2026-07-28")
+                        && (pages == Pages::Valid || pages == Pages::Sse) =>
+                {
+                    json!({"tools":[], "resultType":"complete", "ttlMs":0, "cacheScope":"private"})
+                }
                 "tools/list" => json!({"tools":[]}),
-                _ => return Json(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"method not found"}})).into_response(),
+                _ => {
+                    return TestHttpResp {
+                        status: StatusCode::OK,
+                        content_type: "application/json",
+                        body: serde_json::to_vec(&json!({
+                            "jsonrpc":"2.0",
+                            "id":id,
+                            "error":{"code":-32601,"message":"method not found"}
+                        }))
+                        .unwrap(),
+                    };
+                }
             };
-            Json(json!({"jsonrpc":"2.0","id":id,"result":result})).into_response()
+            let envelope = json!({"jsonrpc":"2.0","id":id,"result":result});
+            if pages == Pages::Sse && method == "tools/list" {
+                let body = format!(
+                    ": keep-alive comment\n\nevent: message\ndata: {}\n\n",
+                    serde_json::to_string(&envelope).unwrap()
+                );
+                TestHttpResp {
+                    status: StatusCode::OK,
+                    content_type: "text/event-stream",
+                    body: body.into_bytes(),
+                }
+            } else {
+                TestHttpResp {
+                    status: StatusCode::OK,
+                    content_type: "application/json",
+                    body: serde_json::to_vec(&envelope).unwrap(),
+                }
+            }
         }
-    }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    });
     (url, rx, server)
 }
 
@@ -76,9 +127,9 @@ fn workload(url: &str, protocol: Option<&str>) -> String {
     .unwrap()
 }
 
-#[tokio::test]
-async fn pinned_revisions_drive_startup_and_subsequent_workload_requests() {
-    let (url, rx, server) = wire_peer(None, Pages::Valid).await;
+#[arty::test]
+async fn pinned_revisions_drive_startup_and_subsequent_workload_requests(cx: arty::task::Context) {
+    let (url, rx, server) = wire_peer(cx.scheduler(), None, Pages::Valid).await;
     for version in ["2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"] {
         let (work, s) = run_file(workload(&url, Some(version)), "case.yaml", &[], true).await;
         assert_eq!(
@@ -111,12 +162,24 @@ async fn pinned_revisions_drive_startup_and_subsequent_workload_requests() {
             assert!(calls.iter().all(|m| m.version.as_deref() == Some(version)));
         }
     }
-    server.abort();
+    server.stop();
 }
 
-#[tokio::test]
-async fn only_auto_can_accept_a_different_supported_revision() {
-    let (url, rx, server) = wire_peer(Some("2025-06-18"), Pages::Valid).await;
+#[arty::test]
+async fn sse_streamable_http_responses_decode_cleanly_over_native_fetch(cx: arty::task::Context) {
+    let (url, rx, server) = wire_peer(cx.scheduler(), None, Pages::Sse).await;
+    let (_, s) = run_file(workload(&url, Some("2026-07-28")), "sse.yaml", &[], true).await;
+    assert_eq!(s["status"], "completed");
+    assert!(s["calls"]["count"].as_u64().unwrap() > 0);
+    assert_eq!(s["calls"]["failed"], 0);
+    let wire: Vec<_> = rx.try_iter().collect();
+    assert!(wire.iter().any(|m| m.method == "tools/list"));
+    server.stop();
+}
+
+#[arty::test]
+async fn only_auto_can_accept_a_different_supported_revision(cx: arty::task::Context) {
+    let (url, rx, server) = wire_peer(cx.scheduler(), Some("2025-06-18"), Pages::Valid).await;
     for (pin, first) in [
         ("2026-07-28", "server/discover"),
         ("2025-11-25", "initialize"),
@@ -155,12 +218,14 @@ async fn only_auto_can_accept_a_different_supported_revision() {
         wire.iter()
             .any(|m| m.method == "tools/list" && m.header.as_deref() == Some("2025-06-18"))
     );
-    server.abort();
+    server.stop();
 }
 
-#[tokio::test]
-async fn conformance_matrix_distinguishes_a_legacy_pass_from_missing_modern_fields() {
-    let (url, rx, server) = wire_peer(None, Pages::NoHints).await;
+#[arty::test]
+async fn conformance_matrix_distinguishes_a_legacy_pass_from_missing_modern_fields(
+    cx: arty::task::Context,
+) {
+    let (url, rx, server) = wire_peer(cx.scheduler(), None, Pages::NoHints).await;
     let tmp = tempdir().unwrap();
     let yaml = format!(
         "{}\nconformance:\n  revisions: ['2025-11-25','2026-07-28']\n",
@@ -219,7 +284,7 @@ async fn conformance_matrix_distinguishes_a_legacy_pass_from_missing_modern_fiel
     let result = read(&tmp.path().join("evidence"), "conformance.json");
     assert_eq!(result["verdict"], "fail");
     assert_eq!(
-        timeout(Duration::from_secs(15), collector.wait())
+        timeout(Duration::from_secs(15), collector.status())
             .await
             .unwrap()
             .unwrap()
@@ -252,12 +317,12 @@ async fn conformance_matrix_distinguishes_a_legacy_pass_from_missing_modern_fiel
     let wire: Vec<_> = rx.try_iter().collect();
     assert_eq!(wire.iter().filter(|r| r.method == "tools/list").count(), 2);
     assert!(!wire.iter().any(|r| r.method == "tools/call"));
-    server.abort();
+    server.stop();
 }
 
-#[tokio::test]
-async fn direct_url_check_does_not_inherit_the_local_starter_timeout() {
-    let (url, _rx, server) = wire_peer(Some("2025-06-18"), Pages::Slow).await;
+#[arty::test]
+async fn direct_url_check_does_not_inherit_the_local_starter_timeout(cx: arty::task::Context) {
+    let (url, _rx, server) = wire_peer(cx.scheduler(), Some("2025-06-18"), Pages::Slow).await;
     let tmp = tempdir().unwrap();
     let out = starling()
         .current_dir(tmp.path())
@@ -282,12 +347,12 @@ async fn direct_url_check_does_not_inherit_the_local_starter_timeout() {
         read(&tmp.path().join("result"), "conformance.json")["verdict"],
         "pass"
     );
-    server.abort();
+    server.stop();
 }
 
-#[tokio::test]
+#[arty::test]
 async fn unreachable_is_inconclusive_not_a_standards_violation() {
-    let idle = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let idle = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let tmp = tempdir().unwrap();
     let mut cfg: Value = serde_yaml_ng::from_str(&workload(
         &format!("http://{}/mcp", idle.local_addr().unwrap()),
@@ -316,9 +381,9 @@ async fn unreachable_is_inconclusive_not_a_standards_violation() {
     assert_eq!(report["profiles"][0]["checks"][0]["evidence"], "timeout");
 }
 
-#[tokio::test]
-async fn conformance_reports_unsupported_and_does_not_run_dependent_rules() {
-    let (url, _rx, server) = wire_peer(Some("2025-06-18"), Pages::Valid).await;
+#[arty::test]
+async fn conformance_reports_unsupported_and_does_not_run_dependent_rules(cx: arty::task::Context) {
+    let (url, _rx, server) = wire_peer(cx.scheduler(), Some("2025-06-18"), Pages::Valid).await;
     let tmp = tempdir().unwrap();
     fs::write(
         tmp.path().join("case.yaml"),
@@ -341,12 +406,14 @@ async fn conformance_reports_unsupported_and_does_not_run_dependent_rules() {
             .iter()
             .all(|r| r["status"] == "not_run")
     );
-    server.abort();
+    server.stop();
 }
 
-#[tokio::test]
-async fn invalid_tool_schema_fails_without_exporting_catalog_or_target_data() {
-    let (url, _rx, server) = wire_peer(None, Pages::InvalidSchema).await;
+#[arty::test]
+async fn invalid_tool_schema_fails_without_exporting_catalog_or_target_data(
+    cx: arty::task::Context,
+) {
+    let (url, _rx, server) = wire_peer(cx.scheduler(), None, Pages::InvalidSchema).await;
     let tmp = tempdir().unwrap();
     let out = starling()
         .current_dir(tmp.path())
@@ -373,5 +440,5 @@ async fn invalid_tool_schema_fails_without_exporting_catalog_or_target_data() {
     );
     let contents = report.to_string();
     assert!(!contents.contains("PRIVATE_") && !contents.contains(&url));
-    server.abort();
+    server.stop();
 }

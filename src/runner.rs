@@ -7,13 +7,13 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use serde::Serialize;
-use tokio::{
-    sync::watch,
-    task::JoinSet,
-    time::{self, MissedTickBehavior},
+use futures_util::{
+    FutureExt,
+    future::{Either, select},
+    stream::{FuturesUnordered, StreamExt},
 };
-use tokio_util::sync::CancellationToken;
+use serde::Serialize;
+use thread_aware::unaware;
 
 use crate::{
     acceptance::{Criteria, GateResult},
@@ -21,6 +21,7 @@ use crate::{
     mcp::Session,
     metrics::{Metrics, Outcome, Point, Summary},
     report,
+    rt::{self, CancelToken, Interval, WatchReceiver, WatchSender, watch_channel},
     telemetry::Telemetry,
 };
 
@@ -308,9 +309,9 @@ pub struct Run {
     defaults: Config,
     active: OnceLock<Config>,
     state: Mutex<State>,
-    feed: watch::Sender<Arc<Frame>>,
-    start_signal: CancellationToken,
-    stop_signal: CancellationToken,
+    feed: WatchSender<Arc<Frame>>,
+    start_signal: CancelToken,
+    stop_signal: CancelToken,
 }
 
 impl Run {
@@ -327,15 +328,15 @@ impl Run {
             metrics: Metrics::new(cfg.run.duration),
             match_ranks: BTreeMap::new(),
         };
-        let (feed, _) = watch::channel(Arc::new(state.frame(&cfg, false)));
+        let (feed, _) = watch_channel(Arc::new(state.frame(&cfg, false)));
         Arc::new(Self {
             telemetry,
             defaults: cfg,
             active: OnceLock::new(),
             state: Mutex::new(state),
             feed,
-            start_signal: CancellationToken::new(),
-            stop_signal: CancellationToken::new(),
+            start_signal: CancelToken::new(),
+            stop_signal: CancelToken::new(),
         })
     }
 
@@ -343,7 +344,7 @@ impl Run {
         self.active.get().unwrap_or(&self.defaults)
     }
 
-    pub fn subscribe(&self) -> watch::Receiver<Arc<Frame>> {
+    pub fn subscribe(&self) -> WatchReceiver<Arc<Frame>> {
         self.feed.subscribe()
     }
 
@@ -407,7 +408,7 @@ impl Run {
             s.in_flight += 1;
             Instant::now()
         };
-        let result = time::timeout(self.config().load.timeout, op)
+        let result = rt::timeout(self.config().load.timeout, op)
             .await
             .unwrap_or(Err(Outcome::Timeout));
         let latency = start.elapsed();
@@ -509,37 +510,56 @@ impl Run {
                 break;
             }
             if !cfg.load.wait.is_zero() {
-                tokio::select! {
-                    _ = self.stop_signal.cancelled() => break,
-                    _ = time::sleep(cfg.load.wait) => (),
+                let cancelled = self.stop_signal.cancelled();
+                let wait = rt::sleep(cfg.load.wait);
+                futures_util::pin_mut!(cancelled, wait);
+                if matches!(select(cancelled, wait).await, Either::Left(_)) {
+                    break;
                 }
             }
         }
     }
 
-    async fn drive(self: &Arc<Self>, start: Instant) {
-        let mut workers = JoinSet::new();
+    async fn drive(self: &Arc<Self>, cx: arty::task::Context, start: Instant) {
+        let mut workers = FuturesUnordered::new();
         let cfg = self.config();
         let users = if cfg.run.mode == RunMode::Once {
             cfg.load.users.min(cfg.tasks.len() as u32)
         } else {
             cfg.load.users
         };
+        let threads: Vec<_> = cx.control().workers().collect();
         for id in 0..users {
-            let run = self.clone();
-            workers.spawn(async move { run.worker(id).await });
+            let target = &threads[(id as usize) % threads.len()];
+            workers.push(cx.scheduler().spawn_at(
+                target,
+                unaware((self.clone(), id)),
+                |data| async move {
+                    let (run, id) = data.into_inner();
+                    run.worker(id).await;
+                },
+            ));
         }
-        let start = time::Instant::from_std(start);
         let second = Duration::from_secs(1);
-        let mut timer = time::interval_at(start + second, second);
-        timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut timer = Interval::at(start + second, second);
+        let deadline = start + self.config().run.duration;
         while !workers.is_empty() {
-            tokio::select! {
-                _ = timer.tick() => self.publish(&mut self.state.lock().unwrap()),
-                _ = time::sleep_until(start + self.config().run.duration), if !self.stop_signal.is_cancelled() => {
+            let wait_deadline = async {
+                if self.stop_signal.is_cancelled() {
+                    std::future::pending::<()>().await;
+                } else {
+                    rt::sleep_until(deadline).await;
+                }
+            }
+            .fuse();
+            let tick = timer.tick().fuse();
+            futures_util::pin_mut!(wait_deadline, tick);
+            futures_util::select! {
+                _ = tick => self.publish(&mut self.state.lock().unwrap()),
+                _ = wait_deadline => {
                     self.halt(false, None);
                 }
-                task = workers.join_next() => if let Some(Err(_)) = task {
+                task = workers.select_next_some() => if task.is_err() {
                     self.halt(false, Some("worker terminated unexpectedly".into()));
                 }
             }
@@ -554,27 +574,52 @@ impl Run {
             .unwrap_or_default();
         if let Some(start) = start {
             let run = self.clone();
-            // Create and drop the workload runtime outside the controller's async context.
-            let result = tokio::task::spawn_blocking(move || {
-                let runtime = tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(run.config().load.threads)
-                    .thread_name("starling-load")
-                    .enable_all()
-                    .build()?;
-                runtime.block_on(run.drive(start));
-                Ok::<_, std::io::Error>(())
-            })
-            .await;
-            match result {
-                Ok(Ok(())) => (),
-                Ok(Err(_)) => {
-                    self.halt(false, Some("could not create workload threads".into()));
-                }
+            let (done_tx, done_rx) = async_channel::bounded(1);
+            // Run the dedicated workload Arty runtime on its own non-Arty supervisor thread
+            // so `Runtime::stop` never executes from inside an Arty worker thread.
+            let spawned = std::thread::Builder::new()
+                .name("starling-load-sup".into())
+                .spawn(move || {
+                    let outcome = (|| -> Result<(), String> {
+                        let runtime = rt::build_runtime("starling-load", run.config().load.threads)
+                            .map_err(|_| "could not create workload threads".to_owned())?;
+                        let start = if run.stop_signal.is_cancelled() {
+                            start
+                        } else {
+                            let now = Instant::now();
+                            run.state.lock().unwrap().started = Some(now);
+                            now
+                        };
+                        let drive_res = if run.stop_signal.is_cancelled() {
+                            Ok(())
+                        } else {
+                            runtime
+                                .scheduler()
+                                .block_on(move |cx| async move { run.drive(cx, start).await })
+                        };
+                        let stop_res = runtime.stop();
+                        if drive_res.is_err() || stop_res.is_err() {
+                            return Err("workload runtime terminated unexpectedly".to_owned());
+                        }
+                        Ok(())
+                    })();
+                    let _ = done_tx.send_blocking(outcome);
+                });
+            match spawned {
+                Ok(_) => match done_rx.recv().await {
+                    Ok(Ok(())) => (),
+                    Ok(Err(reason)) => {
+                        self.halt(false, Some(reason));
+                    }
+                    Err(_) => {
+                        self.halt(
+                            false,
+                            Some("workload runtime terminated unexpectedly".into()),
+                        );
+                    }
+                },
                 Err(_) => {
-                    self.halt(
-                        false,
-                        Some("workload runtime terminated unexpectedly".into()),
-                    );
+                    self.halt(false, Some("could not create workload threads".into()));
                 }
             }
         }

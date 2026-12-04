@@ -1,12 +1,28 @@
-use std::{fs, path::Path, process::Stdio, time::Duration};
+use std::{
+    fmt::Write as _,
+    fs,
+    future::Future,
+    path::Path,
+    process::Stdio,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
+use async_io::Timer;
+use async_net::{TcpListener, TcpStream};
+use async_process::{Child, ChildStdout, Command};
+use futures_util::{
+    AsyncBufReadExt, AsyncReadExt, AsyncWriteExt,
+    future::{Either, select},
+    io::BufReader,
+    stream::StreamExt,
+};
+use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use serde_json::Value;
 use tempfile::{TempDir, tempdir};
-use tokio::{
-    io::{AsyncBufReadExt, BufReader, Lines},
-    process::{Child, ChildStdout, Command},
-    time::timeout,
-};
 
 const BIN: &str = env!("CARGO_BIN_EXE_starling");
 const SAMPLE: &str = include_str!("../examples/local.toml");
@@ -20,6 +36,33 @@ mod protocol;
 #[path = "cli/telemetry.rs"]
 mod telemetry;
 
+fn run_arty_test<F, Fut>(f: F)
+where
+    F: FnOnce(arty::task::Context) -> Fut + Send,
+    Fut: Future<Output = ()>,
+{
+    let runtime = arty::runtime::Runtime::builder()
+        .workers(arty::runtime::policy::WorkersPolicy::at_most(1))
+        .monitor(arty::runtime::policy::MonitorPolicy::disabled())
+        .build()
+        .expect("build test arty runtime");
+    runtime.scheduler().block_on(f).expect("test task failed");
+    runtime.stop().expect("stop test arty runtime");
+}
+
+async fn sleep(duration: Duration) {
+    Timer::after(duration).await;
+}
+
+async fn timeout<F: Future>(duration: Duration, fut: F) -> Result<F::Output, ()> {
+    let timer = Timer::after(duration);
+    futures_util::pin_mut!(fut, timer);
+    match select(fut, timer).await {
+        Either::Left((out, _)) => Ok(out),
+        Either::Right((_, _)) => Err(()),
+    }
+}
+
 fn starling() -> Command {
     let mut command = Command::new(BIN);
     command
@@ -28,8 +71,12 @@ fn starling() -> Command {
     command
 }
 
-async fn announced(lines: &mut Lines<BufReader<ChildStdout>>, prefix: &str) -> String {
-    while let Some(line) = lines.next_line().await.unwrap() {
+async fn announced(
+    lines: &mut futures_util::io::Lines<BufReader<ChildStdout>>,
+    prefix: &str,
+) -> String {
+    while let Some(line) = lines.next().await {
+        let line = line.unwrap();
         if let Some(value) = line.strip_prefix(prefix) {
             return value.to_owned();
         }
@@ -90,28 +137,184 @@ fn read(dir: &Path, file: &str) -> Value {
     serde_json::from_slice(&fs::read(dir.join(file)).unwrap()).unwrap()
 }
 
-async fn snapshot(http: &reqwest::Client, url: &str) -> Value {
-    let bytes = http
-        .get(url)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .bytes()
-        .await
-        .unwrap();
+struct TestClient;
+
+impl TestClient {
+    async fn request(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> (u16, Vec<u8>) {
+        let parsed = url::Url::parse(url).unwrap();
+        let host = parsed.host_str().unwrap();
+        let port = parsed.port_or_known_default().unwrap();
+        let path = match parsed.query() {
+            Some(q) => format!("{}?{q}", parsed.path()),
+            None => parsed.path().to_owned(),
+        };
+        let mut stream = TcpStream::connect((host, port)).await.unwrap();
+        let mut head = String::new();
+        let _ = write!(head, "{method} {path} HTTP/1.1\r\n");
+        let _ = write!(head, "Host: {host}:{port}\r\n");
+        let _ = write!(head, "Content-Length: {}\r\n", body.len());
+        head.push_str("Connection: close\r\n");
+        for (k, v) in headers {
+            let _ = write!(head, "{k}: {v}\r\n");
+        }
+        head.push_str("\r\n");
+        stream.write_all(head.as_bytes()).await.unwrap();
+        if !body.is_empty() {
+            stream.write_all(body).await.unwrap();
+        }
+        stream.flush().await.unwrap();
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).await.unwrap();
+        let split = raw
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .expect("HTTP response terminator");
+        let mut storage = [httparse::EMPTY_HEADER; 64];
+        let mut parsed_resp = httparse::Response::new(&mut storage);
+        parsed_resp.parse(&raw[..split + 4]).unwrap();
+        (parsed_resp.code.unwrap(), raw[split + 4..].to_vec())
+    }
+}
+
+async fn snapshot(http: &TestClient, url: &str) -> Value {
+    let (status, bytes) = http.request("GET", url, &[], &[]).await;
+    assert!((200..300).contains(&status), "status={status}");
     serde_json::from_slice(&bytes).unwrap()
 }
 
-fn dashboard_client() -> reqwest::Client {
-    static TLS: std::sync::Once = std::sync::Once::new();
-    TLS.call_once(|| {
-        rustls::crypto::ring::default_provider()
-            .install_default()
-            .expect("test TLS provider")
+fn dashboard_client() -> TestClient {
+    TestClient
+}
+
+struct TestServer {
+    stop: Arc<AtomicBool>,
+    addr: std::net::SocketAddr,
+}
+
+impl TestServer {
+    fn stop(self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = std::net::TcpStream::connect(self.addr);
+    }
+}
+
+struct TestHttpReq {
+    #[cfg_attr(not(feature = "otlp"), allow(dead_code))]
+    path: String,
+    headers: HeaderMap,
+    body: Vec<u8>,
+}
+
+struct TestHttpResp {
+    status: StatusCode,
+    content_type: &'static str,
+    body: Vec<u8>,
+}
+
+fn spawn_test_http<F, Fut>(
+    scheduler: &arty::task::Scheduler,
+    listener: TcpListener,
+    handler: F,
+) -> TestServer
+where
+    F: Fn(TestHttpReq) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = TestHttpResp> + Send + 'static,
+{
+    let addr = listener.local_addr().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_flag = stop.clone();
+    let handler = Arc::new(handler);
+    let conn_sched = scheduler.clone();
+    scheduler.spawn(move |_| async move {
+        while !stop_flag.load(Ordering::SeqCst) {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            if stop_flag.load(Ordering::SeqCst) {
+                break;
+            }
+            let handler = handler.clone();
+            conn_sched.spawn(move |_| async move {
+                let mut buf = Vec::with_capacity(4096);
+                let mut tmp = [0u8; 4096];
+                loop {
+                    let header_end = loop {
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos + 4;
+                        }
+                        match stream.read(&mut tmp).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                        }
+                    };
+                    let (path, headers, content_length, keep_alive) = {
+                        let mut storage = [httparse::EMPTY_HEADER; 64];
+                        let mut parsed = httparse::Request::new(&mut storage);
+                        if !matches!(parsed.parse(&buf[..header_end]), Ok(httparse::Status::Complete(_))) {
+                            return;
+                        }
+                        let mut headers = HeaderMap::new();
+                        for h in parsed.headers {
+                            if let (Ok(k), Ok(v)) = (
+                                HeaderName::from_bytes(h.name.as_bytes()),
+                                HeaderValue::from_bytes(h.value),
+                            ) {
+                                headers.append(k, v);
+                            }
+                        }
+                        let len = headers
+                            .get("content-length")
+                            .and_then(|v| v.to_str().ok())
+                            .and_then(|s| s.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        let keep_alive = !headers
+                            .get("connection")
+                            .and_then(|v| v.to_str().ok())
+                            .is_some_and(|v| v.eq_ignore_ascii_case("close"));
+                        (parsed.path.unwrap_or("/").to_owned(), headers, len, keep_alive)
+                    };
+                    buf.drain(..header_end);
+                    while buf.len() < content_length {
+                        match stream.read(&mut tmp).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                        }
+                    }
+                    let body: Vec<u8> = buf.drain(..content_length).collect();
+                    let resp = handler(TestHttpReq {
+                        path,
+                        headers,
+                        body,
+                    })
+                    .await;
+                    let reason = resp.status.canonical_reason().unwrap_or("");
+                    let head = format!(
+                        "HTTP/1.1 {} {reason}\r\ncontent-type: {}\r\ncontent-length: {}\r\nconnection: {}\r\n\r\n",
+                        resp.status.as_u16(),
+                        resp.content_type,
+                        resp.body.len(),
+                        if keep_alive { "keep-alive" } else { "close" }
+                    );
+                    if stream.write_all(head.as_bytes()).await.is_err()
+                        || (!resp.body.is_empty() && stream.write_all(&resp.body).await.is_err())
+                        || stream.flush().await.is_err()
+                    {
+                        return;
+                    }
+                    if !keep_alive {
+                        return;
+                    }
+                }
+            });
+        }
     });
-    reqwest::Client::builder().no_proxy().build().unwrap()
+    TestServer { stop, addr }
 }
 
 fn config(url: &str) -> String {
@@ -146,33 +349,35 @@ fn init_produces_usable_workloads_outside_the_checkout_and_preserves_user_files(
     assert!(!work.path().join("custom.txt").exists());
 }
 
-#[tokio::test]
-async fn standalone_demo_runs_without_a_file_or_external_fixture() {
-    let work = tempdir().unwrap();
-    let output = timeout(
-        Duration::from_secs(12),
-        starling()
-            .current_dir(work.path())
-            .args(["demo", "--duration", "1s", "--report", "demo-report"])
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let dir = work.path().join("demo-report");
-    let s = read(&dir, "summary.json");
-    assert_eq!(s["status"], "completed");
-    assert_eq!(s["run"]["wait_ms"], 0);
-    assert!(s["calls"]["count"].as_u64().unwrap() > 0);
-    assert_eq!(s["calls"]["failed"], 0);
-    assert!(dir.join("index.html").is_file());
-    assert!(!work.path().join("starling.yaml").exists());
+#[test]
+fn standalone_demo_runs_without_a_file_or_external_fixture() {
+    run_arty_test(|_| async {
+        let work = tempdir().unwrap();
+        let output = timeout(
+            Duration::from_secs(12),
+            starling()
+                .current_dir(work.path())
+                .args(["demo", "--duration", "1s", "--report", "demo-report"])
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let dir = work.path().join("demo-report");
+        let s = read(&dir, "summary.json");
+        assert_eq!(s["status"], "completed");
+        assert_eq!(s["run"]["wait_ms"], 0);
+        assert!(s["calls"]["count"].as_u64().unwrap() > 0);
+        assert_eq!(s["calls"]["failed"], 0);
+        assert!(dir.join("index.html").is_file());
+        assert!(!work.path().join("starling.yaml").exists());
+    });
 }
 
 #[test]
@@ -198,89 +403,91 @@ fn malformed_workload_reports_location_without_echoing_arguments() {
     assert!(!stderr.contains("PRIVATE_INVALID_VALUE"));
 }
 
-#[tokio::test]
-async fn failed_bird_reports_its_final_counts_without_starting_the_controller() {
-    let work = tempdir().unwrap();
-    timeout(Duration::from_secs(15), async {
-        let mut controller = starling()
-            .current_dir(work.path())
-            .args(["demo", "--web", "--report", "controller"])
-            .stdout(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        let mut lines = BufReader::new(controller.stdout.take().unwrap()).lines();
-        let target = announced(&mut lines, "Demo fixture: ").await;
-        let url = announced(&mut lines, "Dashboard: ").await;
-        let home = announced(&mut lines, "Bird telemetry: ").await;
-        let yaml = format!(
-            "run: {{ name: Bird failure, duration: 1s, seed: 42 }}\n\
-            target: {{ url: '{target}', protocol: auto }}\n\
-            load: {{ users: 1, wait: 250ms, timeout: 2s }}\n\
-            tasks: [{{ tool: status, weight: 1, assert_exists: /missing }}]\n"
-        );
-        fs::write(work.path().join("bird.yaml"), yaml).unwrap();
-        let out = starling()
-            .current_dir(work.path())
-            .args([
-                "bird",
-                "--id",
-                "wing",
-                "--home",
-                &home,
-                "--config",
-                "bird.yaml",
-                "--protocol",
-                "2025-03-26",
-                "--report",
-                "wing",
-            ])
-            .kill_on_drop(true)
-            .output()
-            .await
-            .unwrap();
-        assert_eq!(
-            out.status.code(),
-            Some(1),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let report = read(&work.path().join("wing"), "summary.json");
-        assert_eq!(report["run"]["protocol"], "2025-03-26");
-        assert_eq!(report["protocols"], serde_json::json!(["2025-03-26"]));
-        let failed = report["calls"]["failed"].as_u64().unwrap();
-        assert!(failed > 0);
-        let end = String::from_utf8_lossy(&out.stderr)
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .find(|row| row["event"] == "run_finished")
-            .expect("missing bird completion log");
-        assert_eq!(end["role"], "bird");
-        assert_eq!(end["birdId"], "wing");
-        assert_eq!(end["status"], "failed");
-        assert_eq!(end["failed"], failed);
-        assert_eq!(
-            report["operations"]["tools/call/status"]["outcomes"]["assertion"],
-            failed
-        );
-        let http = dashboard_client();
-        let roster = snapshot(&http, &format!("{url}/api/v1/flock")).await;
-        let birds = roster["birds"].as_array().unwrap();
-        assert_eq!(birds.len(), 1);
-        assert_eq!(birds[0]["id"], "wing");
-        assert_eq!(birds[0]["state"], "failed");
-        assert_eq!(birds[0]["requests"], report["calls"]["count"]);
-        assert_eq!(birds[0]["failed"], failed);
-        let local = snapshot(&http, &format!("{url}/api/v1/runs/local")).await;
-        assert_eq!(local["status"], "ready");
-        assert_eq!(local["calls"]["count"], 0);
-        controller.kill().await.unwrap();
-    })
-    .await
-    .expect("bird did not finish and report its failure");
+#[test]
+fn failed_bird_reports_its_final_counts_without_starting_the_controller() {
+    run_arty_test(|_| async {
+        let work = tempdir().unwrap();
+        timeout(Duration::from_secs(15), async {
+            let mut controller = starling()
+                .current_dir(work.path())
+                .args(["demo", "--web", "--report", "controller"])
+                .stdout(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let mut lines = BufReader::new(controller.stdout.take().unwrap()).lines();
+            let target = announced(&mut lines, "Demo fixture: ").await;
+            let url = announced(&mut lines, "Dashboard: ").await;
+            let home = announced(&mut lines, "Bird telemetry: ").await;
+            let yaml = format!(
+                "run: {{ name: Bird failure, duration: 1s, seed: 42 }}\n\
+                target: {{ url: '{target}', protocol: auto }}\n\
+                load: {{ users: 1, wait: 250ms, timeout: 2s }}\n\
+                tasks: [{{ tool: status, weight: 1, assert_exists: /missing }}]\n"
+            );
+            fs::write(work.path().join("bird.yaml"), yaml).unwrap();
+            let out = starling()
+                .current_dir(work.path())
+                .args([
+                    "bird",
+                    "--id",
+                    "wing",
+                    "--home",
+                    &home,
+                    "--config",
+                    "bird.yaml",
+                    "--protocol",
+                    "2025-03-26",
+                    "--report",
+                    "wing",
+                ])
+                .kill_on_drop(true)
+                .output()
+                .await
+                .unwrap();
+            assert_eq!(
+                out.status.code(),
+                Some(1),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let report = read(&work.path().join("wing"), "summary.json");
+            assert_eq!(report["run"]["protocol"], "2025-03-26");
+            assert_eq!(report["protocols"], serde_json::json!(["2025-03-26"]));
+            let failed = report["calls"]["failed"].as_u64().unwrap();
+            assert!(failed > 0);
+            let end = String::from_utf8_lossy(&out.stderr)
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .find(|row| row["event"] == "run_finished")
+                .expect("missing bird completion log");
+            assert_eq!(end["role"], "bird");
+            assert_eq!(end["birdId"], "wing");
+            assert_eq!(end["status"], "failed");
+            assert_eq!(end["failed"], failed);
+            assert_eq!(
+                report["operations"]["tools/call/status"]["outcomes"]["assertion"],
+                failed
+            );
+            let http = dashboard_client();
+            let roster = snapshot(&http, &format!("{url}/api/v1/flock")).await;
+            let birds = roster["birds"].as_array().unwrap();
+            assert_eq!(birds.len(), 1);
+            assert_eq!(birds[0]["id"], "wing");
+            assert_eq!(birds[0]["state"], "failed");
+            assert_eq!(birds[0]["requests"], report["calls"]["count"]);
+            assert_eq!(birds[0]["failed"], failed);
+            let local = snapshot(&http, &format!("{url}/api/v1/runs/local")).await;
+            assert_eq!(local["status"], "ready");
+            assert_eq!(local["calls"]["count"], 0);
+            controller.kill().unwrap();
+        })
+        .await
+        .expect("bird did not finish and report its failure");
+    });
 }
 
-#[tokio::test]
+#[arty::test]
 async fn dashboard_fails_without_overwriting_an_existing_report_file() {
     let work = tempdir().unwrap();
     timeout(Duration::from_secs(12), async {
@@ -305,14 +512,16 @@ async fn dashboard_fails_without_overwriting_an_existing_report_file() {
         let url = announced(&mut lines, "Dashboard: ").await;
         let html = work.path().join("report/index.html");
         fs::write(&html, b"existing contents").unwrap();
-        let response = dashboard_client()
-            .post(format!("{url}/api/v1/runs/local/start"))
-            .header("X-Starling-Control", "1")
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status(), 202);
-        let output = child.wait_with_output().await.unwrap();
+        let (status, _) = dashboard_client()
+            .request(
+                "POST",
+                &format!("{url}/api/v1/runs/local/start"),
+                &[("X-Starling-Control", "1")],
+                &[],
+            )
+            .await;
+        assert_eq!(status, 202);
+        let output = child.output().await.unwrap();
         assert_eq!(output.status.code(), Some(1));
         let error = String::from_utf8_lossy(&output.stderr);
         assert!(error.contains("writing report bundle"), "{error}");
@@ -351,7 +560,7 @@ fn yaml_validation_accepts_long_durations_and_keeps_parse_errors_private() {
     );
 }
 
-#[tokio::test]
+#[arty::test]
 async fn yaml_cli_overrides_drive_the_run_and_persist_without_editing_the_file() {
     let (mut child, target) = fixture().await;
     let yaml = format!(
@@ -402,10 +611,10 @@ tasks:
         fs::read_to_string(dir.path().join("work.yml")).unwrap(),
         yaml
     );
-    child.kill().await.unwrap();
+    child.kill().unwrap();
 }
 
-#[tokio::test]
+#[arty::test]
 async fn named_yaml_cases_use_the_selected_endpoint_and_real_methods() {
     let (mut child, target) = fixture().await;
     let yaml = include_str!("../examples/local.yaml")
@@ -456,10 +665,10 @@ async fn named_yaml_cases_use_the_selected_endpoint_and_real_methods() {
             .unwrap()
             .contains("PRIVATE_SCENARIO_QUESTION")
     );
-    child.kill().await.unwrap();
+    child.kill().unwrap();
 }
 
-#[tokio::test]
+#[arty::test]
 async fn real_sessions_produce_consistent_redacted_offline_reports() {
     let (mut child, url) = fixture().await;
     let (work, s) = run(
@@ -514,10 +723,10 @@ async fn real_sessions_produce_consistent_redacted_offline_reports() {
             assert!(!text.contains("</script><fixture>"));
         }
     }
-    child.kill().await.unwrap();
+    child.kill().unwrap();
 }
 
-#[tokio::test]
+#[arty::test]
 async fn once_cases_run_exactly_once_and_yaml_stdout_reports_the_content_failure() {
     let (mut child, url) = fixture().await;
     let work = tempdir().unwrap();
@@ -633,10 +842,10 @@ async fn once_cases_run_exactly_once_and_yaml_stdout_reports_the_content_failure
             .unwrap()
             .contains("skipped=\"24\"")
     );
-    child.kill().await.unwrap();
+    child.kill().unwrap();
 }
 
-#[tokio::test]
+#[arty::test]
 async fn report_format_selection_preserves_gate_failures_and_prints_a_real_file() {
     let (mut child, url) = fixture().await;
     let work = tempdir().unwrap();
@@ -708,10 +917,10 @@ async fn report_format_selection_preserves_gate_failures_and_prints_a_real_file(
             );
         }
     }
-    child.kill().await.unwrap();
+    child.kill().unwrap();
 }
 
-#[tokio::test]
+#[arty::test]
 async fn performance_thresholds_gate_the_exit_and_persist_scheduled_measurements() {
     let (mut child, target) = fixture().await;
     let yaml = format!(
@@ -753,10 +962,10 @@ async fn performance_thresholds_gate_the_exit_and_persist_scheduled_measurements
         }
         assert!(dir.join("index.html").is_file());
     }
-    child.kill().await.unwrap();
+    child.kill().unwrap();
 }
 
-#[tokio::test]
+#[arty::test]
 async fn discovery_assertion_semantic_and_rpc_failures_are_distinct() {
     let (mut child, url) = fixture().await;
     let cfg = config(&url)
@@ -801,12 +1010,12 @@ async fn discovery_assertion_semantic_and_rpc_failures_are_distinct() {
                 .contains(&format!("{op},{category},"))
         );
     }
-    child.kill().await.unwrap();
+    child.kill().unwrap();
 }
 
-#[tokio::test]
+#[arty::test]
 async fn hung_handshake_times_out_without_dispatching_tools() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (_, summary) = run(
         format!(
             "{}\n[assert]\nerror_rate = '< 1%'\np95 = '< 1s'\nmin_requests = 1\n",
@@ -841,13 +1050,13 @@ mod signals {
     fn terminate(child: &Child) {
         let sent = std::process::Command::new("sh")
             .args(["-c", "kill -TERM \"$1\"", "signal-test"])
-            .arg(child.id().unwrap().to_string())
+            .arg(child.id().to_string())
             .status()
             .unwrap();
         assert!(sent.success());
     }
 
-    #[tokio::test]
+    #[arty::test]
     async fn interrupted_gated_bird_reports_incomplete_before_exiting_nonzero() {
         let work = tempdir().unwrap();
         timeout(Duration::from_secs(16), async {
@@ -897,10 +1106,10 @@ mod signals {
                 {
                     break;
                 }
-                tokio::time::sleep(Duration::from_millis(50)).await;
+                sleep(Duration::from_millis(50)).await;
             }
             terminate(&bird);
-            assert_eq!(bird.wait().await.unwrap().code(), Some(1));
+            assert_eq!(bird.status().await.unwrap().code(), Some(1));
             let s = read(&work.path().join("wing"), "summary.json");
             assert_eq!(s["acceptance"]["status"], "incomplete");
             assert!(s["acceptance"]["checks"][0]["observed"].as_u64().unwrap() >= 1);
@@ -909,13 +1118,13 @@ mod signals {
             assert_eq!(roster["birds"][0]["state"], "failed");
             assert_eq!(roster["birds"][0]["failed"], 0);
             assert_eq!(roster["birds"][0]["requests"], s["calls"]["count"]);
-            controller.kill().await.unwrap();
+            controller.kill().unwrap();
         })
         .await
         .expect("gated bird did not drain and report");
     }
 
-    #[tokio::test]
+    #[arty::test]
     async fn sigterm_drains_the_dashboard_and_its_reporting_bird() {
         let work = tempdir().unwrap();
         let reported = timeout(Duration::from_secs(15), async {
@@ -941,13 +1150,15 @@ mod signals {
             let url = announced(&mut lines, "Dashboard: ").await;
             let api = format!("{url}/api/v1/runs/local");
             let http = dashboard_client();
-            let res = http
-                .post(format!("{api}/start"))
-                .header("X-Starling-Control", "1")
-                .send()
-                .await
-                .unwrap();
-            assert_eq!(res.status(), 202);
+            let (status, _) = http
+                .request(
+                    "POST",
+                    &format!("{api}/start"),
+                    &[("X-Starling-Control", "1")],
+                    &[],
+                )
+                .await;
+            assert_eq!(status, 202);
             let reported = loop {
                 let roster = snapshot(&http, &format!("{url}/api/v1/flock")).await;
                 let bird = &roster["birds"][0];
@@ -961,10 +1172,10 @@ mod signals {
                 {
                     break n;
                 }
-                tokio::time::sleep(Duration::from_millis(50)).await;
+                sleep(Duration::from_millis(50)).await;
             };
             terminate(&child);
-            assert!(child.wait().await.unwrap().success());
+            assert!(child.status().await.unwrap().success());
             reported
         })
         .await
@@ -987,10 +1198,10 @@ mod signals {
         assert!(bird_dir.join("index.html").is_file());
     }
 
-    #[tokio::test]
+    #[arty::test]
     async fn sigterm_drains_a_headless_operation_and_preserves_its_failure() {
         let work = tempdir().unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let cfg = SAMPLE
             .replace(
                 "127.0.0.1:8081",
@@ -1010,13 +1221,13 @@ mod signals {
             .unwrap();
         terminate(&child);
         assert!(
-            timeout(Duration::from_millis(100), child.wait())
+            timeout(Duration::from_millis(100), child.status())
                 .await
                 .is_err(),
             "process exited with a handshake still in flight"
         );
         drop(peer);
-        let exit = timeout(Duration::from_secs(8), child.wait())
+        let exit = timeout(Duration::from_secs(8), child.status())
             .await
             .unwrap()
             .unwrap();
