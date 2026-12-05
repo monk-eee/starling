@@ -331,6 +331,30 @@ Add `--allow-dirty-tree` when checking uncommitted local edits. Release tags
 [`.github/workflows/release.yml`](.github/workflows/release.yml) using crates.io
 Trusted Publishing (GitHub Actions OIDC).
 
+### Release binaries and Homebrew tap
+
+On `vMAJOR.MINOR.PATCH` tags,
+[`.github/workflows/release.yml`](.github/workflows/release.yml) also builds
+prebuilt release tarballs (`starling-<version>-<target>.tar.gz`) for
+`aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, and
+`aarch64-unknown-linux-gnu`, computes `SHA256SUMS.txt`, renders
+`Formula/starling.rb` with
+[`tests/render_homebrew_formula.py`](tests/render_homebrew_formula.py), and
+uploads all tarballs, `SHA256SUMS.txt`, and `starling.rb` to the GitHub
+Release. Run the formula renderer unit tests locally with:
+
+```sh
+python3 -B tests/test_render_homebrew_formula.py
+```
+
+To let the release workflow automatically update `Formula/starling.rb` on
+`main` in `monk-eee/homebrew-tap`, configure an optional repository secret
+named `HOMEBREW_TAP_TOKEN` in `monk-eee/starling` using a fine-grained GitHub
+personal access token scoped to `monk-eee/homebrew-tap` with **Contents: Read
+and write** permission. When `HOMEBREW_TAP_TOKEN` is absent, the workflow
+still succeeds and leaves the rendered `starling.rb` attached to the GitHub
+Release for manual upload.
+
 ### Measure test coverage
 
 The [CLI workflow](.github/workflows/cli.yml) measures two different things on
