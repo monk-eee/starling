@@ -54,7 +54,7 @@ You can also pass `config: starling.yaml` (with an optional named `endpoint`), o
 
 ### 3. Performance gate (`command: run`)
 
-Run a workload file with acceptance criteria (see [examples/performance-gate.yaml](../examples/performance-gate.yaml)) in headless mode. When any `assert:` rule fails, Starling exits nonzero, the Action still publishes the Job Summary and `report-path` output, and the workflow step fails:
+Run a workload with an `assert:` mapping in headless mode (see the [performance gate example](../examples/performance-gate.yaml)). When a rule fails, Starling exits nonzero and the Action still publishes the Job Summary and `report-path`. With the default `v0.6.0` CLI, use only `error_rate`, `p95`, `p99`, and `min_requests` in your workload:
 
 ```yaml
 steps:
@@ -64,10 +64,18 @@ steps:
     with:
       version: '0.6.0'
       command: run
-      config: examples/performance-gate.yaml
+      config: starling.yaml
       duration: '15s'
       format: 'html,json,junit'
 ```
+
+On `main`, the next CLI release (`v0.7.0+`, not yet published) adds `throughput`
+(requests per second), `initialize_success_rate` (successful handshakes),
+`protocol_violations` (count), and `tool_error_rate`. It also adds `starling run
+--assert`: a missing contract fails the run rather than silently skipping the gate.
+Once released, pin **both** the Action ref and its `version` input to a release
+that supports it, then set `assert: 'true'` alongside `command: run`. Changing
+the Action ref alone still installs the default `0.6.0` CLI.
 
 ### 4. Uploading report artifacts (even on gate failure)
 
@@ -87,6 +95,37 @@ Use `if: always()` with `steps.<id>.outputs.report-path` so generated HTML, JSON
 
 For reproducible CI, pin the Action to an immutable release tag (such as `monk-eee/starling@v0.6.0`, available once the `v0.6.0` release tag is published) or a full 40-character commit SHA (`monk-eee/starling@<commit-sha>`). Keep `version` pinned to an explicit release (e.g. `'0.6.0'`) unless you intentionally want `version: 'latest'` to resolve the newest GitHub Release at runtime.
 
+## Two-stage CI workflow
+
+The [official MCP Conformance Test Framework](https://github.com/modelcontextprotocol/conformance)
+checks upstream spec compliance. Only after that passes, use Starling to check
+that *your workload* still returns correct results and meets its thresholds at
+the configured concurrency. `starling check` is a bounded protocol smoke test,
+not a substitute for stage 1 (see [proposed ADR-0010](adr.d/0010-product-boundary-and-contracts.md)).
+
+Add these steps to the same Linux job after checkout, `npm ci` (with the
+conformance package pinned in your dev dependencies), and starting your test
+server. Point `starling.yaml` at that same ready server; configure concurrent
+users, per-case assertions, and a nonempty `assert:` mapping using the four
+`v0.6.0` criteria above or a subset of them.
+
+```yaml
+- name: 'Stage 1: upstream MCP server conformance'
+  run: npx --no-install @modelcontextprotocol/conformance server --url http://127.0.0.1:8081/mcp
+- name: 'Stage 2: workload correctness and performance under load'
+  id: perf
+  uses: monk-eee/starling@v0.6.0
+  with:
+    command: run
+    version: '0.6.0'
+    config: starling.yaml
+    format: 'html,json,junit'
+```
+
+Keep the default success condition on stage 2 so a failed compliance test
+stops the pipeline before load starts. Use `if: always()` only on the report
+upload as shown above.
+
 ## Inputs
 
 | Input | Default | Description |
@@ -99,6 +138,7 @@ For reproducible CI, pin the Action to an immutable release tag (such as `monk-e
 | `protocol` | `''` | MCP protocol revision, or a comma-separated list for `command: check`. |
 | `all-protocols` | `'false'` | Check every supported Streamable HTTP revision independently (`command: check` only; mutually exclusive with `protocol`). |
 | `demo` | `'false'` | Run against Starling's built-in loopback fixture (`command: check` or `run`). |
+| `assert` | `'false'` | Require a configured performance contract (`--assert`); valid only with `command: run` and without demo. Requires the next CLI release. |
 | `duration` | `''` | Duration override such as `10s` (`command: run` only). |
 | `report` | `''` | Output report directory path (must not already exist; defaults to a fresh path under `$RUNNER_TEMP/starling-report` for `check` and `run`). |
 | `format` | `''` | Comma-separated report formats such as `html,json,junit` (`command: run` only). |
@@ -119,6 +159,7 @@ For reproducible CI, pin the Action to an immutable release tag (such as `monk-e
 - **Safe archive extraction:** Every tar entry is inspected before extraction. Absolute paths, `..` traversal segments, symlinks, hardlinks, and device nodes are rejected. Only the single regular `starling` binary file is extracted, marked executable (`0755`), and verified with `starling --version`.
 - **No shell injection:** All Action inputs flow through `env:` into a zero-dependency Python 3 stdlib script (`.github/action/starling_action.py`) that executes `starling` via `subprocess.run(..., shell=False)` with a scrubbed child environment (without `INPUT_GITHUB_TOKEN`).
 - **Privacy-safe Job Summary:** In line with [ADR-0004](./adr.d/0004-keep-payloads-out-of-results.md), `$GITHUB_STEP_SUMMARY` renders only allowlisted public verdicts, aggregate call counts, latency percentiles (`p50`/`p95`/`p99`), and acceptance/conformance rule statuses—never workload payloads, request arguments, auth headers, secrets, or full target paths.
+- On the updated Action, any `acceptance` block in `summary.json` adds a **Performance Contract** table with the expected threshold, observation and unit, and `PASS`, `FAIL`, or `INCOMPLETE` for each rule. This does not require the `assert` input; include `json` in the selected report formats.
 
 ## Maintainer guide: publishing to GitHub Marketplace
 

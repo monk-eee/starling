@@ -49,6 +49,16 @@ VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 CHECKSUM_LINE_RE = re.compile(r"^([0-9a-fA-F]{64})[ \t]+\*?(?:\./)?([^\s/]+)$")
 WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+CONTRACT_UNITS = {
+    "error_rate": "%", "p95": "ms", "p99": "ms", "min_requests": "requests",
+    "throughput": "req/s", "initialize_success_rate": "%",
+    "protocol_violations": "violations", "tool_error_rate": "%",
+}
+# The CLI normalizes thresholds, including compound humantime durations.
+DURATION_PART = r"[0-9]+(?:years?|months?|days?|h|m|s|ms|us|\u00b5s|ns)"
+CONTRACT_LIMIT_RE = re.compile(
+    rf"(?:<=?|>=?|==) (?:[0-9]+(?:\.[0-9]+)?(?:%| req/s)?|{DURATION_PART}(?: {DURATION_PART})*)"
+)
 
 
 class ActionError(ValueError):
@@ -65,6 +75,7 @@ class ActionInputs:
     protocol: str = ""
     all_protocols: bool = False
     demo: bool = False
+    require_assert: bool = False
     duration: str = ""
     report: str = ""
     report_format: str = ""
@@ -120,6 +131,7 @@ def load_inputs(env: dict[str, str] | None = None) -> ActionInputs:
         protocol=(source.get("INPUT_PROTOCOL") or "").strip(),
         all_protocols=parse_bool(source.get("INPUT_ALL_PROTOCOLS"), "all-protocols", default=False),
         demo=parse_bool(source.get("INPUT_DEMO"), "demo", default=False),
+        require_assert=parse_bool(source.get("INPUT_ASSERT"), "assert"),
         duration=(source.get("INPUT_DURATION") or "").strip(),
         report=(source.get("INPUT_REPORT") or "").strip(),
         report_format=(source.get("INPUT_FORMAT") or "").strip(),
@@ -391,6 +403,8 @@ def validate_and_build_argv(
         raise ActionError(
             f"Unsupported command {command!r}: choose one of {', '.join(VALID_COMMANDS)}"
         )
+    if inputs.require_assert and (command != "run" or inputs.demo):
+        raise ActionError("Input 'assert' requires command 'run' without demo='true'")
 
     if command == "setup":
         disallowed = [
@@ -474,6 +488,8 @@ def validate_and_build_argv(
         )
 
     argv = [str(binary_path), "demo" if inputs.demo else "run", "--headless"]
+    if inputs.require_assert:
+        argv.append("--assert")
     if not inputs.demo and inputs.config:
         argv.extend(["--config", inputs.config])
     if inputs.endpoint:
@@ -545,7 +561,9 @@ def format_conformance_summary(data: dict[str, Any], *, exit_code: int = 0) -> s
 
 def format_run_summary(data: dict[str, Any], *, exit_code: int = 0) -> str:
     """Format a privacy-safe Markdown summary from summary.json (ADR-0004)."""
-    status = _md_cell(data.get("status", "unknown"))
+    status = data.get("status")
+    if status not in ("ready", "running", "stopping", "completed", "stopped", "failed"):
+        status = "unknown"
     elapsed_ms = data.get("elapsed_ms")
     calls = data.get("calls") if isinstance(data.get("calls"), dict) else {}
     total_calls = calls.get("count") if isinstance(calls.get("count"), int) else 0
@@ -553,7 +571,8 @@ def format_run_summary(data: dict[str, Any], *, exit_code: int = 0) -> str:
     error_rate = f"{(failed_calls / total_calls) * 100.0:.2f}%" if total_calls > 0 else "-"
     protocols = data.get("protocols") if isinstance(data.get("protocols"), list) else []
     safe_protocols = [
-        f"`{_md_cell(item)}`" for item in protocols if isinstance(item, str) and item.strip()
+        f"`{item}`" for item in protocols
+        if isinstance(item, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", item)
     ]
 
     lines = [
@@ -567,10 +586,6 @@ def format_run_summary(data: dict[str, Any], *, exit_code: int = 0) -> str:
         lines.append(f"- **Negotiated protocols:** {', '.join(safe_protocols)}")
 
     acceptance = data.get("acceptance") if isinstance(data.get("acceptance"), dict) else None
-    if acceptance is not None:
-        gate_status = _md_cell(acceptance.get("status", "unknown"))
-        lines.append(f"- **Performance gate:** `{gate_status}`")
-
     assertions = data.get("assertions") if isinstance(data.get("assertions"), list) else []
     if assertions:
         a_passed = sum(
@@ -592,29 +607,33 @@ def format_run_summary(data: dict[str, Any], *, exit_code: int = 0) -> str:
     ])
 
     if acceptance is not None:
+        gate_status = acceptance.get("status")
+        if gate_status not in ("passed", "failed", "incomplete"):
+            gate_status = "unknown"
         checks = acceptance.get("checks") if isinstance(acceptance.get("checks"), list) else []
-        if checks:
-            lines.extend([
-                "| Gate Metric | Expected | Observed | Passed |",
-                "| --- | --- | ---: | --- |",
-            ])
-            for check in checks:
-                if not isinstance(check, dict):
-                    continue
-                metric = _md_cell(check.get("metric"))
-                expected = _md_cell(check.get("expected"))
-                observed = check.get("observed")
-                unit = check.get("unit") if isinstance(check.get("unit"), str) else ""
-                if observed is None:
-                    obs_text = "no samples"
-                elif unit:
-                    obs_text = f"{_md_cell(observed)} {_md_cell(unit)}"
-                else:
-                    obs_text = _md_cell(observed)
-                passed_val = check.get("passed")
-                passed_text = "pass" if passed_val is True else ("fail" if passed_val is False else "incomplete")
-                lines.append(f"| `{metric}` | `{expected}` | {obs_text} | `{passed_text}` |")
-            lines.append("")
+        lines.extend([
+            "#### Performance Contract", "", f"**Status:** `{gate_status}`", "",
+            "| Metric | Expected | Observed | Result |",
+            "| --- | --- | ---: | --- |",
+        ])
+        for check in checks:
+            if not isinstance(check, dict):
+                continue
+            metric = check.get("metric")
+            if not isinstance(metric, str) or metric not in CONTRACT_UNITS:
+                metric = "unknown"
+            expected = check.get("expected")
+            if not isinstance(expected, str) or not CONTRACT_LIMIT_RE.fullmatch(expected):
+                expected = "-"
+            observed = check.get("observed")
+            obs_text = "no samples" if observed is None else "-"
+            if type(observed) in (int, float) and metric in CONTRACT_UNITS:
+                if check.get("unit") == CONTRACT_UNITS[metric]:
+                    obs_text = f"{observed} {CONTRACT_UNITS[metric]}"
+            passed = check.get("passed")
+            result = "PASS" if passed is True else "FAIL" if passed is False else "INCOMPLETE"
+            lines.append(f"| `{metric}` | `{expected}` | {obs_text} | `{result}` |")
+        lines.append("")
 
     return "\n".join(lines)
 

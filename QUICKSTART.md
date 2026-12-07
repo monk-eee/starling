@@ -224,6 +224,13 @@ For deployment verification, run the [separate conformance and workload
 acceptance gates](README.md#use-conformance-and-performance-as-deployment-gates).
 The workload command saves its report even when a performance threshold fails.
 
+For CI, [run upstream MCP conformance first, then Starling under load](docs/GITHUB-ACTION.md#two-stage-ci-workflow).
+The `v0.6.0` workload contract supports `error_rate`, `p95`, `p99`, and
+`min_requests`. On `main` (next release, `v0.7.0+`), you can also gate
+`throughput`, `initialize_success_rate`, `protocol_violations`, and `tool_error_rate`.
+Use `starling run --assert` with that CLI to require a contract. The Action
+equivalent is `assert: 'true'`; leave it off with the default `0.6.0` CLI.
+
 An offline `index.html` displays saved results; it is **not a control page**.
 For live controls, keep `starling demo --web` or `starling run --web` running
 and open the exact **Dashboard:** URL it prints. A headless run does not
