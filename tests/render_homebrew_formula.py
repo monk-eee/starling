@@ -84,7 +84,6 @@ def render_formula(version, repo, checksums):
         "class Starling < Formula",
         f'  desc "{DESCRIPTION}"',
         f'  homepage "https://github.com/{repo}"',
-        f'  version "{version}"',
         f'  license "{LICENSE}"',
         "",
         "  on_macos do",

@@ -34,7 +34,7 @@ class HomebrewFormulaRendererChecks(unittest.TestCase):
         self.assertNotIn("\r", formula)
         self.assertIn('class Starling < Formula\n', formula)
         self.assertIn('  homepage "https://github.com/monk-eee/starling"\n', formula)
-        self.assertIn('  version "0.5.1"\n', formula)
+        self.assertNotIn('  version "', formula)
         self.assertIn('  license "MIT"\n', formula)
         for target, digest in digests.items():
             url = f"https://github.com/monk-eee/starling/releases/download/v0.5.1/starling-0.5.1-{target}.tar.gz"
