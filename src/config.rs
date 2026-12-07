@@ -84,6 +84,16 @@ pub struct Config {
         deserialize_with = "crate::acceptance::Criteria::from_map"
     )]
     pub acceptance: Option<crate::acceptance::Criteria>,
+    /// Regression rules; evaluated only when a run is given `--baseline`.
+    #[serde(
+        default,
+        rename = "baseline",
+        deserialize_with = "crate::compare::Criteria::from_map"
+    )]
+    pub regression: Option<crate::compare::Criteria>,
+    /// Saved summary supplied with `run --baseline`; never read from the workload file.
+    #[serde(skip)]
+    pub baseline: Option<std::sync::Arc<crate::compare::BaselineSummary>>,
 }
 
 #[derive(Clone, Default, Deserialize)]
@@ -613,6 +623,9 @@ impl Config {
             "select at least one report format"
         );
         if let Some(criteria) = &self.acceptance {
+            criteria.validate()?;
+        }
+        if let Some(criteria) = &self.regression {
             criteria.validate()?;
         }
         Protocol::validate_matrix(&self.conformance.revisions)?;

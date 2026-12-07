@@ -198,6 +198,9 @@ pub fn json(dir: &Path, name: &str, data: &impl Serialize) -> Result<()> {
 }
 
 pub fn write(dir: &Path, frame: &Frame) -> Result<()> {
+    if let Some(comparison) = &frame.view.comparison {
+        json(dir, crate::compare::COMPARISON, comparison)?;
+    }
     for format in [
         Format::Json,
         Format::Yaml,
@@ -269,12 +272,12 @@ fn junit(frame: &Frame) -> Result<String> {
             skipped += 1;
         }
     }
+    let escape = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('"', "&quot;")
+    };
     if let Some(gate) = &frame.view.acceptance {
-        let escape = |s: &str| {
-            s.replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('"', "&quot;")
-        };
         cases.push_str("  <testcase name=\"performance.acceptance\">");
         if let Some(reason) = gate.failure() {
             failures += 1;
@@ -291,6 +294,23 @@ fn junit(frame: &Frame) -> Result<String> {
         }
         cases.push_str("</system-out></testcase>\n");
     }
+    let regression = frame
+        .view
+        .comparison
+        .as_ref()
+        .and_then(|c| c.regression.as_ref());
+    if let Some(gate) = regression {
+        cases.push_str("  <testcase name=\"performance.regression\">");
+        if let Some(reason) = gate.failure() {
+            failures += 1;
+            write!(cases, "<failure message=\"{}\"/>", escape(&reason))?;
+        }
+        cases.push_str("<system-out>");
+        for check in &gate.checks {
+            writeln!(cases, "{}", escape(&check.to_string()))?;
+        }
+        cases.push_str("</system-out></testcase>\n");
+    }
     let infrastructure_failure = failures == 0 && frame.view.status == Status::Failed;
     if infrastructure_failure {
         failures += 1;
@@ -301,6 +321,7 @@ fn junit(frame: &Frame) -> Result<String> {
         frame.view.operations.len()
             + skipped
             + usize::from(frame.view.acceptance.is_some())
+            + usize::from(regression.is_some())
             + usize::from(infrastructure_failure)
     ))
 }

@@ -36,6 +36,19 @@ assert:
   protocol_violations: 0 # across setup, discovery and workload operations
   tool_error_rate: "<= 0%" # tool errors as a percentage of tools/call requests
 
+# Regression rules against a saved run. They apply only with `--baseline`, e.g.
+#   starling run --config examples/performance-gate.yaml --headless --report out/gate-candidate \
+#     --baseline out/gate-workload
+# Percentiles and throughput use percent change; error rates use percentage points.
+baseline:
+  p50_regression: "<= 25%"
+  p95_regression: "<= 25%"
+  p99_regression: "<= 50%"
+  throughput_drop: "<= 20%"
+  error_rate_increase: "<= 0.1%"
+  protocol_violations_increase: 0
+  tool_error_rate_increase: "<= 0.5%"
+
 # Write human-readable HTML alongside machine-readable JSON and CI JUnit XML.
 report:
   formats:

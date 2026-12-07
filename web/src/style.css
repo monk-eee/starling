@@ -78,6 +78,9 @@ h2 { font-size: 17px; }
 .case-rows thead { position: sticky; top: 0; background: #18242c; }
 .case-rows small { display: block; }
 .case-passed { color: #74dfc2; } .case-failed, .case-not_run { color: #ffa78f; }
+.badge.passed { color: #74dfc2; } .badge.incomplete { color: #f5d28f; }
+.comparison h2 .badge { margin-left: 10px; font-size: 13px; vertical-align: middle; }
+.comparison .table-wrap + .table-wrap { margin-top: 10px; }
 button, .button { background: #8fe6ca; color: #0c2621; border: 1px solid transparent; font-weight: bold; cursor: pointer; text-decoration: none; }
 button:disabled { opacity: .6; cursor: default; }
 .kpis, .graphs { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }

@@ -340,6 +340,11 @@ fn prepare_run(controller: &Controller, workload: Option<Config>) -> HttpResp {
         };
         match dir {
             Ok(dir) => {
+                // A CLI-supplied baseline outlives browser-loaded workloads.
+                let workload = workload.map(|mut cfg| {
+                    cfg.baseline = slot.run.config().baseline.clone();
+                    cfg
+                });
                 *slot = Slot {
                     generation: slot.generation + 1,
                     run: Run::new(

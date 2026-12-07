@@ -3,6 +3,7 @@ mod assertions;
 mod auth;
 mod bird;
 mod check_fleet;
+mod compare;
 mod config;
 mod conformance;
 mod dashboard;
@@ -49,6 +50,8 @@ enum Command {
     Check(conformance::Check),
     /// Collect conformance results from an expected set of independent workers.
     Collect(check_fleet::Collect),
+    /// Compare two saved report bundles and gate regressions; sends no requests.
+    Compare(compare::CompareArgs),
     /// Create a starter workload in a new YAML or TOML file.
     Init {
         #[arg(value_name = "FILE", default_value = DEFAULT_PATH)]
@@ -83,9 +86,12 @@ enum Command {
     },
     /// Run a workload and persist a new report bundle.
     Run {
-        /// Require an assert section before starting the workload.
+        /// Require an assert section (or --baseline with baseline rules) before starting the workload.
         #[arg(long = "assert")]
         require_assert: bool,
+        /// Compare against a saved summary.json or report directory; checked before the run starts.
+        #[arg(long, value_name = "PATH")]
+        baseline: Option<PathBuf>,
         /// Workload file (alternative to --config).
         #[arg(value_name = "FILE", conflicts_with = "config")]
         workload: Option<PathBuf>,
@@ -165,6 +171,12 @@ fn main() -> Result<()> {
                     serde_json::to_string(&criteria)?
                 );
             }
+            if let Some(criteria) = cfg.regression {
+                println!(
+                    "Baseline regression rules (apply with --baseline): {}",
+                    serde_json::to_string(&criteria)?
+                );
+            }
             println!(
                 "Report formats: {}",
                 cfg.report
@@ -176,6 +188,7 @@ fn main() -> Result<()> {
             );
             Ok(())
         }
+        Command::Compare(args) => args.run(),
         command => {
             // MCP, flock and optional OTLP clients must agree on the process-wide TLS provider.
             rustls::crypto::ring::default_provider()
@@ -215,7 +228,7 @@ async fn async_main(scheduler: Scheduler, command: Command) -> Result<()> {
             (if output.web { "controller" } else { "runner" }, None)
         }
         Command::Fixture { .. } => ("fixture", None),
-        Command::Init { .. } | Command::Validate { .. } => ("cli", None),
+        Command::Init { .. } | Command::Validate { .. } | Command::Compare(_) => ("cli", None),
     };
     let logging = Logging::open(&scheduler, role, bird, role != "cli").await?;
     logging.events.event(Level::Info, "process_started");
@@ -235,7 +248,7 @@ async fn execute(scheduler: Scheduler, command: Command, telemetry: Arc<Telemetr
     match command {
         Command::Check(args) => args.run(scheduler).await?,
         Command::Collect(args) => args.run(scheduler, shutdown_signal()?).await?,
-        Command::Init { .. } | Command::Validate { .. } => {
+        Command::Init { .. } | Command::Validate { .. } | Command::Compare(_) => {
             unreachable!("offline commands return before starting the runtime")
         }
         Command::Bird(args) => args.run(scheduler, shutdown_signal()?, telemetry).await?,
@@ -287,14 +300,21 @@ async fn execute(scheduler: Scheduler, command: Command, telemetry: Arc<Telemetr
         Command::Run {
             config,
             require_assert,
+            baseline,
             workload,
             options,
             auth,
             output,
         } => {
             let mut cfg = Config::read_with_auth(&workload.unwrap_or(config), options, &auth)?;
-            if require_assert && cfg.acceptance.is_none() {
-                bail!("--assert requires an assert section in the workload config");
+            if let Some(path) = &baseline {
+                cfg.baseline = Some(Arc::new(compare::load_baseline(path)?));
+            }
+            let regression_gate = cfg.baseline.is_some() && cfg.regression.is_some();
+            if require_assert && cfg.acceptance.is_none() && !regression_gate {
+                bail!(
+                    "--assert requires an assert section in the workload config, or --baseline with a baseline section"
+                );
             }
             cfg.resolve_auth()?;
             run_workload(
@@ -417,6 +437,9 @@ fn finish(dir: &std::path::Path, frame: &runner::Frame) -> Result<()> {
         for check in &gate.checks {
             println!("  {check} ({})", check.verdict());
         }
+    }
+    if let Some(comparison) = &frame.view.comparison {
+        print!("{comparison}");
     }
     if !frame.view.assertions.is_empty() {
         let passed = frame

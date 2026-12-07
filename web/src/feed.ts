@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { z } from "zod";
+import { comparison } from "./comparison";
 
 export const api = "/api/v1/runs/local";
 export const preparedRun = z.object({ generation: z.number().int().positive() });
@@ -40,6 +41,7 @@ const frame = z.object({
   reason: z.string().nullable(), elapsed_ms: z.number(), sessions: z.number(), in_flight: z.number(),
   protocols: z.array(z.string()), calls: summary, operations: z.record(z.string(), summary),
   acceptance: acceptance.optional(),
+  comparison: comparison.optional(),
   assertions: z.array(z.object({
     operation: z.string(), title: z.string(), expected: z.string(),
     status: z.enum(["pending", "passed", "failed", "not_run"]),

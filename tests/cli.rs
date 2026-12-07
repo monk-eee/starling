@@ -29,6 +29,8 @@ const SAMPLE: &str = include_str!("../examples/local.toml");
 
 #[path = "cli/auth.rs"]
 mod auth;
+#[path = "cli/compare.rs"]
+mod compare;
 #[path = "cli/conformance.rs"]
 mod conformance;
 #[path = "cli/examples.rs"]
