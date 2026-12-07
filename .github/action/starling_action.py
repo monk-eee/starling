@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import hashlib
 import hmac
 import json
+import math
 import os
 from pathlib import Path, PurePosixPath
 import platform
@@ -54,6 +55,17 @@ CONTRACT_UNITS = {
     "throughput": "req/s", "initialize_success_rate": "%",
     "protocol_violations": "violations", "tool_error_rate": "%",
 }
+# Comparison field, display label, unit, optional regression check.
+COMPARISON_METRICS = (
+    ("p50_ms", "p50", " ms", "p50_regression"),
+    ("p95_ms", "p95", " ms", "p95_regression"),
+    ("p99_ms", "p99", " ms", "p99_regression"),
+    ("throughput_rps", "throughput", " req/s", "throughput_drop"),
+    ("error_rate_pct", "error_rate", "%", "error_rate_increase"),
+    ("protocol_violations", "protocol_violations", "", "protocol_violations_increase"),
+    ("tool_error_rate_pct", "tool_error_rate", "%", "tool_error_rate_increase"),
+    ("initialize_success_rate_pct", "initialize_success_rate", "%", None),
+)
 # The CLI normalizes thresholds, including compound humantime durations.
 DURATION_PART = r"[0-9]+(?:years?|months?|days?|h|m|s|ms|us|\u00b5s|ns)"
 CONTRACT_LIMIT_RE = re.compile(
@@ -76,6 +88,7 @@ class ActionInputs:
     all_protocols: bool = False
     demo: bool = False
     require_assert: bool = False
+    baseline: str = ""
     duration: str = ""
     report: str = ""
     report_format: str = ""
@@ -132,6 +145,7 @@ def load_inputs(env: dict[str, str] | None = None) -> ActionInputs:
         all_protocols=parse_bool(source.get("INPUT_ALL_PROTOCOLS"), "all-protocols", default=False),
         demo=parse_bool(source.get("INPUT_DEMO"), "demo", default=False),
         require_assert=parse_bool(source.get("INPUT_ASSERT"), "assert"),
+        baseline=source.get("INPUT_BASELINE", ""),
         duration=(source.get("INPUT_DURATION") or "").strip(),
         report=(source.get("INPUT_REPORT") or "").strip(),
         report_format=(source.get("INPUT_FORMAT") or "").strip(),
@@ -405,6 +419,11 @@ def validate_and_build_argv(
         )
     if inputs.require_assert and (command != "run" or inputs.demo):
         raise ActionError("Input 'assert' requires command 'run' without demo='true'")
+    if inputs.baseline:
+        if command != "run" or inputs.demo:
+            raise ActionError("Input 'baseline' requires command 'run' without demo='true'")
+        if re.search(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", inputs.baseline):
+            raise ActionError("Input 'baseline' cannot contain control characters or newlines")
 
     if command == "setup":
         disallowed = [
@@ -490,6 +509,8 @@ def validate_and_build_argv(
     argv = [str(binary_path), "demo" if inputs.demo else "run", "--headless"]
     if inputs.require_assert:
         argv.append("--assert")
+    if inputs.baseline:
+        argv.extend(["--baseline", inputs.baseline])
     if not inputs.demo and inputs.config:
         argv.extend(["--config", inputs.config])
     if inputs.endpoint:
@@ -557,6 +578,48 @@ def format_conformance_summary(data: dict[str, Any], *, exit_code: int = 0) -> s
             )
         lines.append("")
     return "\n".join(lines)
+
+
+def _comparison_value(value: Any, unit: str) -> str:
+    if type(value) is int and value.bit_length() <= 64:
+        return f"{value}{unit}"
+    if type(value) is float and math.isfinite(value):
+        return f"{value:.6g}{unit}"
+    return "-"
+
+
+def _comparison_lines(comparison: dict[str, Any]) -> list[str]:
+    lines = ["#### Baseline Comparison", ""]
+    regression = comparison.get("regression")
+    verdicts = {}
+    if isinstance(regression, dict):
+        status = regression.get("status")
+        statuses = {"passed": "PASS", "failed": "FAIL", "incomplete": "INCOMPLETE"}
+        verdict = statuses.get(status, "unknown") if isinstance(status, str) else "unknown"
+        lines.extend([f"**Regression gate:** `{verdict}`", ""])
+        checks = regression.get("checks")
+        if isinstance(checks, list):
+            for check in checks:
+                if isinstance(check, dict) and isinstance(check.get("metric"), str):
+                    passed = check.get("passed")
+                    verdicts[check["metric"]] = (
+                        "PASS" if passed is True else "FAIL" if passed is False else "INCOMPLETE"
+                    )
+
+    lines.extend(["| Metric | Baseline | Current | Delta | Change | Check |",
+                  "| --- | ---: | ---: | ---: | ---: | --- |"])
+    for field, label, unit, rule in COMPARISON_METRICS:
+        metric = comparison.get(field)
+        if not isinstance(metric, dict):
+            continue
+        baseline = _comparison_value(metric.get("baseline"), unit)
+        current = _comparison_value(metric.get("current"), unit)
+        delta = _comparison_value(metric.get("delta"), " pp" if unit == "%" else unit)
+        change = _comparison_value(metric.get("change_pct"), "%") if unit in (" ms", " req/s") else "-"
+        result = f"`{verdicts[rule]}`" if rule in verdicts else "-"
+        lines.append(f"| `{label}` | {baseline} | {current} | {delta} | {change} | {result} |")
+    lines.append("")
+    return lines
 
 
 def format_run_summary(data: dict[str, Any], *, exit_code: int = 0) -> str:
@@ -634,6 +697,10 @@ def format_run_summary(data: dict[str, Any], *, exit_code: int = 0) -> str:
             result = "PASS" if passed is True else "FAIL" if passed is False else "INCOMPLETE"
             lines.append(f"| `{metric}` | `{expected}` | {obs_text} | `{result}` |")
         lines.append("")
+
+    comparison = data.get("comparison")
+    if isinstance(comparison, dict):
+        lines.extend(_comparison_lines(comparison))
 
     return "\n".join(lines)
 

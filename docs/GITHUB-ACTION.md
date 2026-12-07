@@ -77,6 +77,29 @@ Once released, pin **both** the Action ref and its `version` input to a release
 that supports it, then set `assert: 'true'` alongside `command: run`. Changing
 the Action ref alone still installs the default `0.6.0` CLI.
 
+For a pull request regression gate, save a completed reference run's
+`summary.json` and configure `baseline:` regression limits in `starling.yaml`
+alongside its `assert:` contract. Without regression limits, the baseline
+comparison is informational. Both `--baseline` and `--assert` ship in
+`v0.7.0+`; use this workflow once that release is available:
+
+```yaml
+on: pull_request
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: monk-eee/starling@v0.7.0
+        with:
+          version: '0.7.0'
+          command: run
+          config: starling.yaml
+          assert: 'true'
+          baseline: baselines/prod-summary.json
+          format: json
+```
+
 ### 4. Uploading report artifacts (even on gate failure)
 
 Use `if: always()` with `steps.<id>.outputs.report-path` so generated HTML, JSON, CSV, and JUnit artifacts remain downloadable when a conformance or performance gate fails:
@@ -139,6 +162,7 @@ upload as shown above.
 | `all-protocols` | `'false'` | Check every supported Streamable HTTP revision independently (`command: check` only; mutually exclusive with `protocol`). |
 | `demo` | `'false'` | Run against Starling's built-in loopback fixture (`command: check` or `run`). |
 | `assert` | `'false'` | Require a configured performance contract (`--assert`); valid only with `command: run` and without demo. Requires the next CLI release. |
+| `baseline` | `''` | Saved baseline `summary.json` or report directory (`--baseline`); valid only with `command: run` and without demo. Requires `v0.7.0+`. |
 | `duration` | `''` | Duration override such as `10s` (`command: run` only). |
 | `report` | `''` | Output report directory path (must not already exist; defaults to a fresh path under `$RUNNER_TEMP/starling-report` for `check` and `run`). |
 | `format` | `''` | Comma-separated report formats such as `html,json,junit` (`command: run` only). |
@@ -160,6 +184,7 @@ upload as shown above.
 - **No shell injection:** All Action inputs flow through `env:` into a zero-dependency Python 3 stdlib script (`.github/action/starling_action.py`) that executes `starling` via `subprocess.run(..., shell=False)` with a scrubbed child environment (without `INPUT_GITHUB_TOKEN`).
 - **Privacy-safe Job Summary:** In line with [ADR-0004](./adr.d/0004-keep-payloads-out-of-results.md), `$GITHUB_STEP_SUMMARY` renders only allowlisted public verdicts, aggregate call counts, latency percentiles (`p50`/`p95`/`p99`), and acceptance/conformance rule statuses—never workload payloads, request arguments, auth headers, secrets, or full target paths.
 - On the updated Action, any `acceptance` block in `summary.json` adds a **Performance Contract** table with the expected threshold, observation and unit, and `PASS`, `FAIL`, or `INCOMPLETE` for each rule. This does not require the `assert` input; include `json` in the selected report formats.
+- A `comparison` block adds a **Baseline Comparison** table with aggregate baseline and current values, deltas, and any regression verdicts. Latency and throughput include relative changes when available; rate deltas are in percentage points (`pp`). Run names, target URLs, and per-operation labels are omitted.
 
 ## Maintainer guide: publishing to GitHub Marketplace
 
