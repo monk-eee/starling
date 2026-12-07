@@ -14,13 +14,14 @@ On macOS or Linux with [Homebrew](https://brew.sh/), install `starling` from
 
 ```sh
 brew install monk-eee/tap/starling
-starling --version  # starling 0.5.1
+starling --version  # starling 0.6.0
 ```
 
-Once the `v0.5.1` tag is published, `v0.5.1` ships prebuilt macOS and Linux
-tarballs (`aarch64` and `x86_64`) on GitHub Releases for fast binary installs
-via Homebrew (`v0.5.0` builds from the bundled crates.io archive with no
-Node.js prerequisite).
+Releases `v0.5.1` and later ship prebuilt macOS and Linux tarballs (`aarch64`
+and `x86_64`) on GitHub Releases for fast binary installs via Homebrew
+(`v0.5.0` builds from the bundled crates.io archive with no Node.js
+prerequisite; `v0.6.0` release binaries become available once the `v0.6.0` tag
+is published).
 
 You can also install `starling` directly from crates.io with Cargo and no
 Node.js or npm prerequisite (Rust 1.99+ and a native linker such as Xcode
@@ -28,7 +29,7 @@ Command Line Tools on macOS or `build-essential` on Debian/Ubuntu):
 
 ```sh
 cargo install --locked starling-flock
-starling --version  # starling 0.5.1
+starling --version  # starling 0.6.0
 ```
 
 The crates.io package name is `starling-flock`; the installed executable is
@@ -41,17 +42,17 @@ pins [1.99.1](rust-toolchain.toml)), Node.js 22.12+ with npm, and a native
 linker. Build the web assets first: Cargo embeds them in the binary.
 
 ```sh
-git clone --branch v0.5.1 https://github.com/monk-eee/starling.git
+git clone --branch v0.6.0 https://github.com/monk-eee/starling.git
 cd starling
 npm --prefix web ci
 npm --prefix web run build
 cargo install --path . --locked
-starling --version  # starling 0.5.1
+starling --version  # starling 0.6.0
 ```
 
 If `starling` is not found after installing, add Cargo's bin directory to
 your shell's `PATH` (usually `export PATH="$HOME/.cargo/bin:$PATH"`).
-To build the development version from `main`, omit `--branch v0.5.1` when
+To build the development version from `main`, omit `--branch v0.6.0` when
 cloning.
 
 Once installed, the binary contains the dashboard, fixture and starter YAML.

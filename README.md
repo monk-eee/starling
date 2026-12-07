@@ -16,7 +16,7 @@ throughput, latency, and errors in the browser, then reopen the same dashboard
 as an offline HTML report. For compatibility rather than load, run a
 [one-shot or distributed MCP conformance check](#check-mcp-conformance).
 
-[Install and verify the CLI](QUICKSTART.md#install-the-cli) · [Bird quickstart](QUICKSTART.md#launch-the-flock) · [Public examples](examples/README.md) · [Developer guide](developer.md) · [MIT license](LICENSE)
+[Install and verify the CLI](QUICKSTART.md#install-the-cli) · [Bird quickstart](QUICKSTART.md#launch-the-flock) · [GitHub Action](docs/GITHUB-ACTION.md) · [Public examples](examples/README.md) · [Developer guide](developer.md) · [MIT license](LICENSE)
 
 [Architecture decisions](docs/adr.d/README.md) · [Changelog](CHANGELOG.md) · [Contributing and pre-commit](CONTRIBUTING.md) · [Test coverage](developer.md#measure-test-coverage) · [Report a security issue](SECURITY.md)
 
@@ -374,7 +374,9 @@ assert:
 ```
 
 From a runner that can reach the deployed server, run the two commands
-against the same configured target. Either nonzero exit stops this example:
+against the same configured target (or use the
+[GitHub Action](docs/GITHUB-ACTION.md) on Linux and macOS runners). Either
+nonzero exit stops this example:
 
 ```sh
 set -eu

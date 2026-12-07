@@ -27,7 +27,7 @@ steps:
   - id: starling
     uses: monk-eee/starling@v0.6.0
     with:
-      version: '0.5.1'
+      version: '0.6.0'
       command: setup
   - run: |
       starling --version
@@ -44,7 +44,7 @@ steps:
   - id: conformance
     uses: monk-eee/starling@v0.6.0
     with:
-      version: '0.5.1'
+      version: '0.6.0'
       command: check
       url: 'http://127.0.0.1:8081/mcp'
       all-protocols: 'true'
@@ -62,7 +62,7 @@ steps:
   - id: perf
     uses: monk-eee/starling@v0.6.0
     with:
-      version: '0.5.1'
+      version: '0.6.0'
       command: run
       config: examples/performance-gate.yaml
       duration: '15s'
@@ -85,13 +85,13 @@ Use `if: always()` with `steps.<id>.outputs.report-path` so generated HTML, JSON
 
 ### 5. Pinning the Action version
 
-For reproducible CI, pin the Action to an immutable release tag (such as `monk-eee/starling@v0.6.0`) or a full 40-character commit SHA (`monk-eee/starling@<commit-sha>`). Keep `version` pinned to an explicit release (e.g. `'0.5.1'`) unless you intentionally want `version: 'latest'` to resolve the newest GitHub Release at runtime.
+For reproducible CI, pin the Action to an immutable release tag (such as `monk-eee/starling@v0.6.0`, available once the `v0.6.0` release tag is published) or a full 40-character commit SHA (`monk-eee/starling@<commit-sha>`). Keep `version` pinned to an explicit release (e.g. `'0.6.0'`) unless you intentionally want `version: 'latest'` to resolve the newest GitHub Release at runtime.
 
 ## Inputs
 
 | Input | Default | Description |
 | --- | --- | --- |
-| `version` | `'0.5.1'` | Release version to install (`0.5.1`, `v0.5.1`, or `latest`). |
+| `version` | `'0.6.0'` | Release version to install (`0.6.0`, `v0.6.0`, or `latest`). |
 | `command` | `'setup'` | Action mode: `setup`, `check`, or `run`. Any other value is rejected. |
 | `url` | `''` | Target MCP HTTP/HTTPS URL (`command: check` only). |
 | `config` | `''` | Path to a workload YAML/TOML file (`command: check` or `run`). |
@@ -109,7 +109,7 @@ For reproducible CI, pin the Action to an immutable release tag (such as `monk-e
 
 | Output | Description |
 | --- | --- |
-| `version` | Installed Starling release version without a leading `v` (for example `0.5.1`). |
+| `version` | Installed Starling release version without a leading `v` (for example `0.6.0`). |
 | `binary-path` | Full path to the installed `starling` executable (`$RUNNER_TEMP/starling-bin/starling`). |
 | `report-path` | Output report directory path (empty when `command: setup`). |
 

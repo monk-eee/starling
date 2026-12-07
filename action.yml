@@ -7,9 +7,9 @@ branding:
 
 inputs:
   version:
-    description: "Starling release version to install (e.g. '0.5.1', 'v0.5.1', or 'latest')."
+    description: "Starling release version to install (e.g. '0.6.0', 'v0.6.0', or 'latest')."
     required: false
-    default: '0.5.1'
+    default: '0.6.0'
   command:
     description: "Action mode: 'setup' (install starling on PATH only), 'check' (run starling check), or 'run' (run starling run or demo)."
     required: false
@@ -61,7 +61,7 @@ inputs:
 
 outputs:
   version:
-    description: 'Installed Starling release version (e.g. 0.5.1).'
+    description: 'Installed Starling release version (e.g. 0.6.0).'
     value: ${{ steps.starling.outputs.version }}
   binary-path:
     description: 'Full path to the installed starling executable.'

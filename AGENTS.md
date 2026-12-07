@@ -1,6 +1,6 @@
 # Working on Starling
 
-- Use the [developer guide](developer.md), [changelog](CHANGELOG.md) (`v0.5.1`),
+- Use the [developer guide](developer.md), [changelog](CHANGELOG.md) (`v0.6.0`),
   and [public workload example](examples/local.yaml) for current behavior. The
   [specification](docs/SPEC.md) also contains future interfaces; an example in
   the spec is not proof that a command exists.
