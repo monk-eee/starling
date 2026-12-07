@@ -186,7 +186,7 @@ fn performance_gate_example_passes_conformance_and_acceptance_thresholds() {
 
     let run = cli()
         .current_dir(work.path())
-        .args(["run", "--headless", "--config"])
+        .args(["run", "--assert", "--headless"])
         .arg(&config)
         .args(["--duration", "2s", "--report", "workload"])
         .output()
@@ -210,13 +210,54 @@ fn performance_gate_example_passes_conformance_and_acceptance_thresholds() {
     assert_eq!(summary["calls"]["failed"], 0);
     assert_eq!(summary["acceptance"]["status"], "passed");
     let checks = summary["acceptance"]["checks"].as_array().unwrap();
-    assert_eq!(checks.len(), 4);
+    assert_eq!(checks.len(), 8);
+    let xml = fs::read_to_string(report_dir.join("junit.xml")).unwrap();
+    let stdout = String::from_utf8(run.stdout).unwrap();
     for gate_check in checks {
+        let metric = gate_check["metric"].as_str().unwrap();
+        let prefix = format!(
+            "{metric}: expected {}, observed ",
+            gate_check["expected"].as_str().unwrap()
+        );
+        let suffix = format!(" {} (pass)", gate_check["unit"].as_str().unwrap());
+        let detail = stdout
+            .lines()
+            .map(str::trim)
+            .find(|line| line.starts_with(&prefix))
+            .unwrap();
+        let value = detail
+            .strip_prefix(&prefix)
+            .unwrap()
+            .strip_suffix(&suffix)
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(value).unwrap(),
+            gate_check["observed"]
+        );
+        assert!(xml.contains(&detail.replace('<', "&lt;")), "{detail}");
         assert_eq!(
             gate_check["passed"], true,
             "gate check failed: {gate_check}"
         );
     }
+}
+
+#[test]
+fn required_contract_is_checked_before_creating_a_report() {
+    let work = tempdir().unwrap();
+    let output = cli()
+        .current_dir(work.path())
+        .args(["run", "--assert", "--config"])
+        .arg(example_path("local.yaml"))
+        .args(["--report", "unused"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("--assert requires an assert section in the workload config")
+    );
+    assert!(!work.path().join("unused").exists());
 }
 
 #[test]

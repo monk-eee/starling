@@ -270,19 +270,26 @@ fn junit(frame: &Frame) -> Result<String> {
         }
     }
     if let Some(gate) = &frame.view.acceptance {
+        let escape = |s: &str| {
+            s.replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('"', "&quot;")
+        };
         cases.push_str("  <testcase name=\"performance.acceptance\">");
         if let Some(reason) = gate.failure() {
             failures += 1;
-            write!(
+            write!(cases, "<failure message=\"{}\"/>", escape(&reason))?;
+        }
+        cases.push_str("<system-out>");
+        for check in &gate.checks {
+            writeln!(
                 cases,
-                "<failure message=\"{}\"/>",
-                reason
-                    .replace('&', "&amp;")
-                    .replace('<', "&lt;")
-                    .replace('"', "&quot;")
+                "{} ({})",
+                escape(&check.to_string()),
+                check.verdict()
             )?;
         }
-        cases.push_str("</testcase>\n");
+        cases.push_str("</system-out></testcase>\n");
     }
     let infrastructure_failure = failures == 0 && frame.view.status == Status::Failed;
     if infrastructure_failure {

@@ -228,8 +228,9 @@ impl State {
         let elapsed = self.elapsed();
         self.metrics.seal(elapsed, finish);
         let (calls, operations) = self.metrics.summarize();
+        let elapsed_ms = elapsed.as_millis() as u64;
         let acceptance = if finish {
-            self.finalize(&calls, cfg)
+            self.finalize(&calls, &operations, elapsed_ms, cfg)
         } else {
             None
         };
@@ -252,7 +253,7 @@ impl State {
                 status: self.status,
                 reason: self.failure.clone(),
                 acceptance,
-                elapsed_ms: elapsed.as_millis() as u64,
+                elapsed_ms,
                 open_interval: if finish {
                     None
                 } else {
@@ -269,7 +270,13 @@ impl State {
         }
     }
 
-    fn finalize(&mut self, calls: &Summary, cfg: &Config) -> Option<GateResult> {
+    fn finalize(
+        &mut self,
+        calls: &Summary,
+        operations: &BTreeMap<String, Summary>,
+        elapsed_ms: u64,
+        cfg: &Config,
+    ) -> Option<GateResult> {
         if cfg.run.mode == RunMode::Once
             && self.failure.is_none()
             && calls.count < cfg.tasks.len() as u64
@@ -280,10 +287,14 @@ impl State {
                 cfg.tasks.len()
             ));
         }
-        let gate = cfg
-            .acceptance
-            .as_ref()
-            .map(|c| c.evaluate(calls, !self.stopped_by_user && self.failure.is_none()));
+        let gate = cfg.acceptance.as_ref().map(|c| {
+            c.evaluate(
+                calls,
+                operations,
+                elapsed_ms,
+                !self.stopped_by_user && self.failure.is_none(),
+            )
+        });
         if self.failure.is_none() {
             self.failure = if calls.failed > 0 {
                 Some("one or more workload requests failed".into())

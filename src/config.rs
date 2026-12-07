@@ -77,6 +77,7 @@ pub struct Config {
     pub report: crate::report::ReportOptions,
     #[serde(default)]
     pub conformance: ConformanceOptions,
+    /// Configured contracts are enforced even when `run --assert` is not requested.
     #[serde(
         default,
         rename = "assert",

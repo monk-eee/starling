@@ -39,10 +39,11 @@ def check_version(cli, tag, env):
 def check_workload(cli, target, work, reports, name, minimum, should_pass, env):
     config = work / f"{name}.yaml"
     config.write_text(f"""run: {{ name: Release smoke, duration: 1s, seed: 1 }}
-target: {{ url: "{target}" }}
+target: {{ url: "{target}", protocol: "2026-07-28" }}
 load: {{ users: 1, threads: 1, wait: 100ms, timeout: 5s }}
 tasks: [{{ tool: echo, weight: 1, arguments: {{ text: hello }}, assert_exists: /content/0/text }}]
-assert: {{ error_rate: "<= 0%", p95: "< 10s", p99: "< 10s", min_requests: {minimum} }}
+assert: {{ error_rate: "<= 0%", p95: "< 10s", p99: "< 10s", min_requests: {minimum},
+          throughput: "> 0.1/s", initialize_success_rate: "100%", protocol_violations: 0, tool_error_rate: "<= 0%" }}
 """, encoding="utf-8")
     if should_pass:
         out = reports / "conformance"
@@ -55,7 +56,7 @@ assert: {{ error_rate: "<= 0%", p95: "< 10s", p99: "< 10s", min_requests: {minim
             raise RuntimeError("conformance exit and per-revision evidence disagree")
 
     out = reports / name
-    result = subprocess.run([cli, "run", "--config", config, "--headless", "--report", out],
+    result = subprocess.run([cli, "run", "--assert", "--config", config, "--headless", "--report", out],
                             cwd=work, env=env, timeout=40)
     if result.returncode != (0 if should_pass else 1):
         raise RuntimeError(f"{name}: unexpected workload exit {result.returncode}")
@@ -68,7 +69,9 @@ assert: {{ error_rate: "<= 0%", p95: "< 10s", p99: "< 10s", min_requests: {minim
     junit, = ET.parse(out / "junit.xml").findall(".//testcase[@name='performance.acceptance']")
     if (not summary["calls"]["count"] or summary["calls"]["failed"] != 0
             or gate["status"] != ("passed" if should_pass else "failed")
-            or checks != dict(error_rate=True, p95=True, p99=True, min_requests=should_pass)
+            or checks != dict(error_rate=True, p95=True, p99=True, min_requests=should_pass,
+                              throughput=True, initialize_success_rate=True,
+                              protocol_violations=True, tool_error_rate=True)
             or (junit.find("failure") is None) != should_pass):
         raise RuntimeError(f"{name}: CLI, sample counts, gate rules or JUnit disagree: {gate}")
     print(f"{name}: {summary['calls']['count']} calls, exit {result.returncode}, {gate['status']}", flush=True)
