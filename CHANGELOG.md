@@ -6,6 +6,29 @@ versions are available from [GitHub Releases](https://github.com/monk-eee/starli
 
 ## Unreleased
 
+## 0.5.1 - 2026-12-07
+
+### Added
+
+- Homebrew installation via `brew install monk-eee/tap/starling` and automated
+  prebuilt release tarballs for macOS (`aarch64`, `x86_64`) and Linux
+  (`aarch64`, `x86_64`) in the tag-driven
+  [release workflow](.github/workflows/release.yml) once the `v0.5.1` release
+  tag is published. Tag releases upload per-target `.tar.gz` archives,
+  `SHA256SUMS.txt`, and a rendered `starling.rb` formula (validated by
+  [tests/render_homebrew_formula.py](tests/render_homebrew_formula.py) and
+  [tests/test_render_homebrew_formula.py](tests/test_render_homebrew_formula.py))
+  to GitHub Releases, and automatically update `monk-eee/homebrew-tap` when the
+  optional `HOMEBREW_TAP_TOKEN` repository secret is configured.
+
+### Changed
+
+- Updated [README.md](README.md) with crates.io, CI, release, and MIT license
+  badges plus inline `brew install` and `cargo install` quickstart commands,
+  and aligned remaining telemetry documentation across [README.md](README.md)
+  and [QUICKSTART.md](QUICKSTART.md) with Protobuf-over-HTTP/1.1 flock
+  telemetry.
+
 ## 0.5.0 - 2026-12-04
 
 ### Added
