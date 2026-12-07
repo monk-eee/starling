@@ -6,6 +6,28 @@ versions are available from [GitHub Releases](https://github.com/monk-eee/starli
 
 ## Unreleased
 
+## 0.6.0 - 2026-12-07
+
+### Added
+
+- Origin-scoped HTTPS bearer authentication for MCP targets
+  ([ADR-0007](docs/adr.d/0007-target-authentication.md)) via local workload
+  `target.auth` (`bearer_env` and exact HTTPS `origin`, plus optional
+  `endpoint`) or `--bearer-env` / `--auth-origin` CLI flags on `run`, `check`,
+  `bird`, and `validate`. Target credentials resolve only on the host executing
+  requests, reject literal tokens, arbitrary headers, plaintext `http://`,
+  redirects, browser YAML uploads, cross-origin or cross-endpoint reuse, and
+  `STARLING_FLOCK_*`/`OTEL_*` variables, classify HTTP 401/403 denials as
+  `auth` failures without anonymous fallback, and never appear in diagnostics,
+  reports, live frames, or OTLP telemetry.
+- Composite GitHub Action ([action.yml](action.yml)) for Linux and macOS
+  (`x86_64` and `arm64`) runners that installs a SHA-256-verified Starling
+  release binary onto `PATH` and optionally runs `starling check` or
+  `starling run` (including `--demo` self-tests) with a privacy-safe Markdown
+  Job Summary (`$GITHUB_STEP_SUMMARY`). See
+  [docs/GITHUB-ACTION.md](docs/GITHUB-ACTION.md) for workflow examples,
+  inputs/outputs, and Marketplace publishing steps.
+
 ## 0.5.1 - 2026-12-07
 
 ### Added

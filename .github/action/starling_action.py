@@ -23,7 +23,7 @@ import urllib.parse
 import urllib.request
 
 DEFAULT_REPO = "monk-eee/starling"
-DEFAULT_VERSION = "0.5.1"
+DEFAULT_VERSION = "0.6.0"
 USER_AGENT = "starling-github-action"
 VALID_COMMANDS = ("setup", "check", "run")
 
@@ -152,7 +152,7 @@ def resolve_target(runner_os: str | None = None, runner_arch: str | None = None)
 def normalize_version(raw: str) -> str:
     cleaned = raw.strip()
     if not cleaned:
-        raise ActionError("Version cannot be empty; use e.g. '0.5.1', 'v0.5.1', or 'latest'")
+        raise ActionError("Version cannot be empty; use e.g. '0.6.0', 'v0.6.0', or 'latest'")
     if cleaned.startswith("v"):
         cleaned = cleaned[1:]
     if not VERSION_RE.fullmatch(cleaned):
