@@ -1,0 +1,93 @@
+name: 'Starling MCP Check & Load'
+author: 'monk-eee'
+description: 'Install Starling and run MCP Streamable HTTP conformance checks or workload performance gates in GitHub Actions.'
+branding:
+  icon: 'activity'
+  color: 'blue'
+
+inputs:
+  version:
+    description: "Starling release version to install (e.g. '0.5.1', 'v0.5.1', or 'latest')."
+    required: false
+    default: '0.5.1'
+  command:
+    description: "Action mode: 'setup' (install starling on PATH only), 'check' (run starling check), or 'run' (run starling run or demo)."
+    required: false
+    default: 'setup'
+  url:
+    description: 'Target MCP HTTP/HTTPS URL (for command: check).'
+    required: false
+    default: ''
+  config:
+    description: 'Path to a Starling workload YAML or TOML file (for command: check or run).'
+    required: false
+    default: ''
+  endpoint:
+    description: 'Optional named endpoint from target.endpoints.'
+    required: false
+    default: ''
+  protocol:
+    description: 'Optional MCP protocol revision or comma-separated list (lists are supported for command: check).'
+    required: false
+    default: ''
+  all-protocols:
+    description: "Check every supported Streamable HTTP MCP protocol revision independently ('true'/'false', for command: check)."
+    required: false
+    default: 'false'
+  demo:
+    description: "Run against the built-in loopback MCP fixture ('true'/'false', for command: check or run)."
+    required: false
+    default: 'false'
+  duration:
+    description: "Optional workload duration override (e.g. '10s', for command: run)."
+    required: false
+    default: ''
+  report:
+    description: 'Optional output report directory path (must not already exist; defaults to a fresh path under $RUNNER_TEMP/starling-report for check or run).'
+    required: false
+    default: ''
+  format:
+    description: "Optional comma-separated report format list (e.g. 'html,junit', for command: run)."
+    required: false
+    default: ''
+  summary:
+    description: "Write a concise Markdown summary to $GITHUB_STEP_SUMMARY from conformance.json or summary.json ('true'/'false')."
+    required: false
+    default: 'true'
+  github-token:
+    description: 'Optional GitHub token used only for GitHub Releases API latest lookup and release asset download headers to avoid API rate limits.'
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  version:
+    description: 'Installed Starling release version (e.g. 0.5.1).'
+    value: ${{ steps.starling.outputs.version }}
+  binary-path:
+    description: 'Full path to the installed starling executable.'
+    value: ${{ steps.starling.outputs.binary-path }}
+  report-path:
+    description: 'Report directory path (empty when command is setup).'
+    value: ${{ steps.starling.outputs.report-path }}
+
+runs:
+  using: 'composite'
+  steps:
+    - id: starling
+      name: Run Starling
+      shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_COMMAND: ${{ inputs.command }}
+        INPUT_URL: ${{ inputs.url }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_ENDPOINT: ${{ inputs.endpoint }}
+        INPUT_PROTOCOL: ${{ inputs.protocol }}
+        INPUT_ALL_PROTOCOLS: ${{ inputs.all-protocols }}
+        INPUT_DEMO: ${{ inputs.demo }}
+        INPUT_DURATION: ${{ inputs.duration }}
+        INPUT_REPORT: ${{ inputs.report }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_SUMMARY: ${{ inputs.summary }}
+        INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: python3 -B "${GITHUB_ACTION_PATH}/.github/action/starling_action.py"
