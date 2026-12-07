@@ -62,10 +62,12 @@ class TargetResolutionTests(unittest.TestCase):
 
 class VersionAndRedirectTests(unittest.TestCase):
     def test_default_version_matches_release(self):
-        self.assertEqual(action.DEFAULT_VERSION, "0.6.0")
-        self.assertEqual(action.load_inputs({}).version, "0.6.0")
+        self.assertEqual(action.DEFAULT_VERSION, "0.7.0")
+        self.assertEqual(action.load_inputs({}).version, "0.7.0")
 
     def test_normalizes_valid_versions_and_rejects_invalid(self):
+        self.assertEqual(action.normalize_version("0.7.0"), "0.7.0")
+        self.assertEqual(action.normalize_version("v0.7.0"), "0.7.0")
         self.assertEqual(action.normalize_version("0.6.0"), "0.6.0")
         self.assertEqual(action.normalize_version("v0.6.0"), "0.6.0")
         self.assertEqual(action.normalize_version("0.5.1"), "0.5.1")

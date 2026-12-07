@@ -1,14 +1,15 @@
 # Working on Starling
 
-- Use the [developer guide](developer.md), [changelog](CHANGELOG.md) (`v0.6.0`),
+- Use the [developer guide](developer.md), [changelog](CHANGELOG.md) (`v0.7.0`),
   and [public workload example](examples/local.yaml) for current behavior. The
   [specification](docs/SPEC.md) also contains future interfaces; an example in
   the spec is not proof that a command exists.
 - Check the [decision index](docs/adr.d/README.md) when changing telemetry,
   measurements, exported data, or runtime/transport boundaries. Distinguish a
   proposed ADR from acceptance: for example,
-  [ADR-0008](docs/adr.d/0008-oxidizer-runtime.md) and
-  [ADR-0009](docs/adr.d/0009-crates-io-starling-flock.md) remain Proposed
+  [ADR-0008](docs/adr.d/0008-oxidizer-runtime.md),
+  [ADR-0009](docs/adr.d/0009-crates-io-starling-flock.md) and
+  [ADR-0010](docs/adr.d/0010-product-boundary-and-contracts.md) remain Proposed
   records until a maintainer accepts them, even where implementation has
   landed. Don't invent a decision-maker, release, or verification result.
 - Build the frontend before compiling Rust. Use the existing Cargo and npm
