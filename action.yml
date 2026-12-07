@@ -42,6 +42,10 @@ inputs:
     description: 'Require an assert performance contract in the workload config (passes --assert to starling run; fails closed when absent).'
     required: false
     default: 'false'
+  baseline:
+    description: 'Path to a saved baseline summary.json or report directory for regression comparison (passes --baseline to starling run).'
+    required: false
+    default: ''
   duration:
     description: "Optional workload duration override (e.g. '10s', for command: run)."
     required: false
@@ -90,6 +94,7 @@ runs:
         INPUT_ALL_PROTOCOLS: ${{ inputs.all-protocols }}
         INPUT_DEMO: ${{ inputs.demo }}
         INPUT_ASSERT: ${{ inputs.assert }}
+        INPUT_BASELINE: ${{ inputs.baseline }}
         INPUT_DURATION: ${{ inputs.duration }}
         INPUT_REPORT: ${{ inputs.report }}
         INPUT_FORMAT: ${{ inputs.format }}

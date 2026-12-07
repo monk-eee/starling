@@ -390,6 +390,30 @@ class CommandAndArgvTests(unittest.TestCase):
         with self.assertRaisesRegex(action.ActionError, "Invalid boolean value for 'assert'"):
             action.load_inputs({"INPUT_ASSERT": "yes"})
 
+    def test_baseline_forwarded_as_one_argument_with_or_without_assert(self):
+        baseline = "saved reports/summary.json"
+        for flag, extra in [("false", []), ("true", ["--assert"])]:
+            with self.subTest(flag=flag):
+                inputs = action.load_inputs({"INPUT_COMMAND": "run", "INPUT_BASELINE": baseline,
+                                             "INPUT_ASSERT": flag})
+                self.assertEqual(action.validate_and_build_argv(self.bin_path, inputs, self.report_dir),
+                                 [str(self.bin_path), "run", "--headless", *extra, "--baseline",
+                                  baseline, "--report", str(self.report_dir)])
+
+    def test_baseline_rejected_outside_workload_runs(self):
+        for command, demo in [("setup", False), ("check", False), ("run", True)]:
+            with self.subTest(command=command, demo=demo):
+                inputs = action.ActionInputs(command=command, demo=demo, baseline="saved")
+                with self.assertRaisesRegex(action.ActionError, "'baseline' requires command 'run'"):
+                    action.validate_and_build_argv(self.bin_path, inputs, self.report_dir)
+
+    def test_baseline_rejects_controls_before_any_trimming(self):
+        for path in ["\nsaved", "saved\r", "a\tb", "saved\x00", "saved\x7f", "a\u0085b", "\u2028"]:
+            with self.subTest(path=path):
+                inputs = action.load_inputs({"INPUT_COMMAND": "run", "INPUT_BASELINE": path})
+                with self.assertRaisesRegex(action.ActionError, "control characters"):
+                    action.validate_and_build_argv(self.bin_path, inputs, self.report_dir)
+
     def test_parse_bool_rejects_non_boolean(self):
         self.assertTrue(action.parse_bool("true", "demo"))
         self.assertFalse(action.parse_bool("FALSE", "demo"))
@@ -527,6 +551,57 @@ class JobSummaryFormattingTests(unittest.TestCase):
         self.assertNotIn(secret, md)
         self.assertIn("| `unknown` | `-` | - | `INCOMPLETE` |", md)
         self.assertIn("| `p99` | `-` | - | `INCOMPLETE` |", md)
+
+    def test_comparison_in_step_summary_uses_only_aggregate_fields_and_gate_verdicts(self):
+        secret = "PRIVATE_PAYLOAD"
+        comparison = {
+            "schema_version": 1,
+            "baseline": {"name": secret, "target_origin": "https://example.test/" + secret},
+            "current": {"endpoint": secret},
+            "operations": {secret: {}},
+            "p50_ms": {"baseline": 10, "current": 12, "delta": 2, "change_pct": 20},
+            "p95_ms": {"baseline": 20, "current": 19, "delta": -1, "change_pct": -5},
+            "p99_ms": {"baseline": 20, "current": 20, "delta": 0, "change_pct": 0},
+            "throughput_rps": {"baseline": 100, "current": 75, "delta": -25, "change_pct": -25},
+            "error_rate_pct": {"baseline": 1, "current": 2, "delta": 1},
+            "protocol_violations": {"baseline": 1, "current": 0, "delta": -1},
+            "tool_error_rate_pct": {"baseline": None, "current": 0, "delta": None},
+            "initialize_success_rate_pct": {"baseline": 100, "current": 100, "delta": 0},
+        }
+        with TemporaryDirectory() as tmp:
+            report = Path(tmp)
+            for status, passed, result in [("passed", True, "PASS"), ("failed", False, "FAIL"),
+                                           ("incomplete", None, "INCOMPLETE")]:
+                with self.subTest(status=status):
+                    comparison["regression"] = {"status": status, "checks": [
+                        dict(metric="p50_regression", expected="<= 25%" if passed else "< 20%",
+                             baseline=10, current=12, unit="ms", measure="regression",
+                             observed=20, observed_unit="%", passed=passed),
+                        dict(metric=secret, expected=secret, unit=secret, passed=True),
+                    ]}
+                    (report / "summary.json").write_text(json.dumps({"comparison": comparison}),
+                                                          encoding="utf-8")
+                    md = action.render_step_summary("run", report, exit_code=int(not passed))
+                    self.assertIn("#### Baseline Comparison", md)
+                    self.assertIn(f"**Regression gate:** `{result}`", md)
+                    self.assertIn(f"| `p50` | 10 ms | 12 ms | 2 ms | 20% | `{result}` |", md)
+                    self.assertIn("| `throughput` | 100 req/s | 75 req/s | -25 req/s | -25% | - |", md)
+                    self.assertIn("| `error_rate` | 1% | 2% | 1 pp | - | - |", md)
+                    self.assertIn("| `protocol_violations` | 1 | 0 | -1 | - | - |", md)
+                    self.assertIn("| `tool_error_rate` | - | 0% | - | - | - |", md)
+                    self.assertNotIn(secret, md)
+
+    def test_comparison_rejects_free_text_and_bounds_numeric_cells(self):
+        secret = "PRIVATE_PROMPT"
+        md = action.format_run_summary({"comparison": {
+            "regression": {"status": secret, "checks": [
+                {"metric": "p95_regression", "expected": secret, "unit": secret, "passed": secret},
+            ]},
+            "p95_ms": {"baseline": secret, "current": 10**400, "delta": float("inf"),
+                       "change_pct": True},
+        }})
+        self.assertIn("| `p95` | - | - | - | - | `INCOMPLETE` |", md)
+        self.assertNotIn(secret, md)
 
     def test_render_step_summary_handles_missing_summary_json_cleanly(self):
         with TemporaryDirectory(prefix="starling-summary-missing-") as tmp:
