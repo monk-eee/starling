@@ -11,10 +11,15 @@
 [![Release](https://img.shields.io/github/v/release/monk-eee/starling)](https://github.com/monk-eee/starling/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Load-test an **HTTP or HTTPS MCP server** and see which tools slow down or fail. Watch
+Starling proves that your **HTTP or HTTPS MCP server** stays correct under
+realistic pressure. It is a server-side engineering tool for the path from a
+developer laptop to CI and pre-production: load the server, assert that each
+answer is still right, and see which tools slow down or fail. Watch
 throughput, latency, and errors in the browser, then reopen the same dashboard
-as an offline HTML report. For compatibility rather than load, run a
-[one-shot or distributed MCP conformance check](#check-mcp-conformance).
+as an offline HTML report or gate a build on the result. Before loading, run a
+[one-shot or distributed protocol smoke check](#check-mcp-conformance).
+The [product boundary](docs/adr.d/0010-product-boundary-and-contracts.md)
+explains what Starling deliberately leaves to other tools.
 
 [Install and verify the CLI](QUICKSTART.md#install-the-cli) · [Bird quickstart](QUICKSTART.md#launch-the-flock) · [GitHub Action](docs/GITHUB-ACTION.md) · [Public examples](examples/README.md) · [Developer guide](developer.md) · [MIT license](LICENSE)
 
@@ -40,6 +45,12 @@ afterward means both finished and are still reporting. **Start run** controls
 a *separate* workload on the dashboard host; it does not start the birds.
 
 ## Check MCP conformance
+
+`starling check` is a bounded pre-load protocol smoke: it confirms that a
+server negotiates each revision and serves its catalogs before you put it
+under load. It complements, rather than competes with, the official
+[MCP Conformance Test Framework](https://github.com/modelcontextprotocol/conformance),
+which remains the authority on full specification compliance.
 
 To check a hosted service without starting a workload, set `MCP_URL` to
 its full HTTP or HTTPS endpoint, then run:
@@ -190,7 +201,7 @@ within a session. A slower target naturally completes fewer requests.
 - `target.protocol` sets the [requested MCP revision](#test-an-mcp-protocol-revision).
   An omitted value means `auto`; the bundled examples explicitly request `2025-11-25`.
 - `load.users` sets concurrency (1–8 independent sessions). `load.threads`
-  sets the number of Tokio worker threads in **Starling's load generator**
+  sets the number of worker threads in **Starling's load generator**
   (1–8, default 2); it does not change the MCP server's thread pool. Many
   users can share one thread while their requests wait for I/O.
 - `load.wait` is optional. Omit it or set `wait: 0` for **no pause**. To model

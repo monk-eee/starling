@@ -4,21 +4,49 @@
 
 **Date:** 19 November 2026
 
-**Product:** Starling — a Rust load-testing and performance-analysis platform for Model Context Protocol servers
+**Product:** Starling — a server-side HTTP/HTTPS engineering tool that proves a Model Context Protocol server stays correct under realistic pressure
 
 **Read this as a roadmap, not a CLI reference.** The current CLI runs YAML or
-TOML scenarios against a local or remote Streamable HTTP target over HTTP or HTTPS. Birds report their
-own runs over gRPC; the controller does not assign them work. The
+TOML scenarios against a local or remote Streamable HTTP target over HTTP or
+HTTPS on the Oxidizer Arty runtime ([ADR-0008](adr.d/0008-oxidizer-runtime.md)).
+Birds report their own runs to the controller as Protobuf over HTTP/1.1; the
+controller does not assign them work. The
 [bootstrap guide](../QUICKSTART.md#install-the-cli) builds one Rust binary
 with an embedded dashboard. [Process logging](../developer.md#process-telemetry)
 is local by default, with optional OTLP/HTTP export. Use the
 [workload reference](../README.md#configure-a-workload) for supported methods
 and limits, [known gaps](../developer.md#known-gaps) for unimplemented goals,
 and the [ADR index](adr.d/README.md) for decisions under review.
+[ADR-0010](adr.d/0010-product-boundary-and-contracts.md) proposes the product
+boundary this document follows; where an older section below disagrees with
+it (for example stdio, gRPC or Tokio references), treat that section as
+superseded roadmap text.
 
 ## 1. Executive summary
 
-The proposed platform is a code-first MCP load tester for local and distributed workloads, with live results in a browser. The current CLI uses workload files, not a Rust workload SDK.
+Starling proves that an MCP server stays correct when it is under realistic
+pressure. It is a server-side HTTP/HTTPS MCP engineering tool for the path
+from a developer laptop to CI and pre-production performance qualification.
+It focuses on four things:
+
+- **Workload correctness under stress:** per-case assertions on what the
+  configured workload actually sends, measured while concurrent sessions load
+  the server.
+- **Performance contracts:** headless runs that exit 0 or 1 against latency,
+  error-rate and (proposed) throughput, initialize-success, protocol-violation
+  and tool-error contracts.
+- **Baseline regression detection (proposed):** machine-readable comparison
+  against a previous run, so a change can be proven rather than eyeballed.
+- **Focused diagnostics:** a live dashboard that answers six questions (how
+  hard we are hitting the server, how fast it responds, how many requests
+  fail, which kinds of failure occur, whether MCP correctness is degrading and
+  where the bottleneck appears), with OTLP export for deeper analysis.
+
+Starling is not Grafana, not a competing full-specification conformance suite
+(the official [MCP Conformance Test Framework](https://github.com/modelcontextprotocol/conformance)
+is the upstream authority), and not a large workload DSL; workloads stay
+small enough to review by inspection. The current CLI uses workload files,
+not a Rust workload SDK.
 
 The design draws on these ideas from Locust:
 
@@ -35,12 +63,12 @@ Starling adapts that model to MCP-specific concerns:
 - MCP initialization and capability negotiation.
 - Stateful client sessions.
 - Tools, resources, prompts, subscriptions, notifications, and long-running tasks.
-- stdio and Streamable HTTP transports.
+- Streamable HTTP over HTTP and HTTPS.
 - JSON-RPC failures versus transport failures versus semantic tool failures.
 - Stream timing, progress messages, reconnects, and server-to-client requests.
 - Per-tool, per-method, per-transport, and per-scenario statistics.
 
-The backend, load engine, controller, workers, and CLI will be Rust. The frontend should be React/TypeScript compiled into static assets and embedded in the controller binary. Using a browser framework here provides faster dashboard development without weakening the requirement that the performance-sensitive system be Rust.
+The backend, load engine, controller, workers, and CLI are Rust on the Oxidizer Arty runtime, with no Tokio dependency. The frontend is React/TypeScript compiled into static assets and embedded in the controller binary. Using a browser framework here provides faster dashboard development without weakening the requirement that the performance-sensitive system be Rust.
 
 ---
 
@@ -51,8 +79,9 @@ The backend, load engine, controller, workers, and CLI will be Rust. The fronten
 1. **Load test MCP servers directly**
 
 - Exercise MCP protocol operations without requiring an LLM.
-- Support local stdio servers and remote Streamable HTTP servers.
+- Target local or remote Streamable HTTP servers over HTTP or HTTPS.
 - Measure initialization, discovery, invocation, streaming, and shutdown independently.
+- Assert that the workload's answers stay correct while the server is under load.
 2. **Model realistic MCP clients**
 
 - Maintain stateful sessions.
@@ -61,9 +90,12 @@ The backend, load engine, controller, workers, and CLI will be Rust. The fronten
 3. **Provide a first-class frontend**
 
 - Configure and control runs.
-- Display live graphs and statistics.
+- Answer the six live questions in the executive summary; leave arbitrary
+  graphs, flame graphs and trace exploration to OTLP consumers.
 - Drill into tools, errors, workers, sessions, and sampled requests.
-- Compare current results with a previous baseline.
+- Compare current results with a previous baseline (proposed `--baseline`,
+  `starling compare` and `comparison.json`; see
+  [ADR-0010](adr.d/0010-product-boundary-and-contracts.md)).
 4. **Scale horizontally**
 
 - Run multiple agents on one machine or many machines.
@@ -72,14 +104,19 @@ The backend, load engine, controller, workers, and CLI will be Rust. The fronten
 5. **Work in development and CI**
 
 - Interactive browser mode for developers.
-- Headless mode with exit codes and SLO gates.
+- Headless mode with exit codes and performance contracts. The current
+  `assert` mapping covers error rate, p95, p99 and minimum requests; ADR-0010
+  proposes throughput, initialize success rate, protocol violations, tool
+  error rate and a `--assert` CLI option.
 - JSON, CSV, JUnit XML and HTML reports; optional OpenTelemetry export.
   Native Prometheus output is a roadmap goal, not a current CLI option.
 
 ### 2.2 Secondary goals
 
 - Fault injection for transport interruptions, delays, malformed messages, and server restarts.
-- Protocol conformance testing alongside performance testing.
+- A bounded protocol smoke check (`starling check`) before load. Full
+  specification compliance belongs to the official MCP Conformance Test
+  Framework; Starling complements it rather than reimplementing it.
 - Reusable result bundles for offline viewing.
 - Extension points for custom MCP transports and metrics sinks.
 
@@ -91,6 +128,13 @@ The backend, load engine, controller, workers, and CLI will be Rust. The fronten
 - Browser-driven testing.
 - Profiling the MCP server’s internal code unless it exports telemetry.
 - Automatically deciding whether a tool result is semantically correct without user assertions.
+- The stdio transport. Launching a server process per session is a different
+  workload model; it needs its own ADR before any implementation.
+- Client-side MCP conformance, or a full-specification server conformance
+  suite that duplicates the official framework.
+- Grafana-style dashboard builders, flame graphs or trace explorers; export
+  OTLP instead.
+- A large workload DSL. Workloads must remain small and readable by inspection.
 
 ---
 
@@ -110,23 +154,19 @@ separates JSON-RPC operations from their transport. The design distinguishes:
 - **Logical MCP operation metrics**, such as `tools/call`.
 - **Physical transport metrics**, such as HTTP requests, SSE reconnects, bytes, and connection setup.
 
-The first supported transports will be:
-
-1. **stdio**
-
-- Starling launches the MCP server process.
-- JSON-RPC messages travel over stdin/stdout.
-- stderr is captured as server logging, not automatically classified as failure.
-2. **Streamable HTTP**
+The supported transport is **Streamable HTTP**, over HTTP or HTTPS:
 
 - POST-based JSON-RPC exchange.
 - JSON or SSE responses.
 - Optional GET SSE stream for server-to-client communication.
 - Session ID, reconnect, redelivery, and cancellation handling.
 
-These are the two standard transport families defined in the referenced MCP transport specification. [[modelconte...rotocol.io]](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
-
-Legacy HTTP+SSE support should be a post-MVP compatibility module rather than part of the core engine.
+The referenced MCP transport specification also defines stdio. [[modelconte...rotocol.io]](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
+Starling deliberately does not target it: a launched child process per
+session is a different workload model from a networked server under
+concurrent sessions ([ADR-0010](adr.d/0010-product-boundary-and-contracts.md)).
+Later sections that mention stdio describe superseded roadmap ideas, not
+planned work. The legacy `2024-11-05` HTTP+SSE transport is also not selectable.
 
 ---
 

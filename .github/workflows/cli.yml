@@ -185,26 +185,26 @@ jobs:
           python-version: '3.12'
       - name: Run GitHub Action unit tests
         run: python3 -B tests/test_github_action.py
-      - name: Exercise setup mode against v0.5.1 release binary
+      - name: Exercise setup mode against v0.6.0 release binary
         id: setup
         uses: ./
         with:
-          version: '0.5.1'
+          version: '0.6.0'
           command: setup
       - name: Verify starling is on PATH
         env:
           EXPECTED_VERSION: ${{ steps.setup.outputs.version }}
           EXPECTED_BINARY: ${{ steps.setup.outputs.binary-path }}
         run: |
-          test "$EXPECTED_VERSION" = "0.5.1"
+          test "$EXPECTED_VERSION" = "0.6.0"
           test -x "$EXPECTED_BINARY"
           test "$(command -v starling)" = "$EXPECTED_BINARY"
-          test "$(starling --version)" = "starling 0.5.1"
+          test "$(starling --version)" = "starling 0.6.0"
       - name: Exercise check mode (demo, all protocols)
         id: check
         uses: ./
         with:
-          version: '0.5.1'
+          version: '0.6.0'
           command: check
           demo: 'true'
           all-protocols: 'true'
@@ -224,7 +224,7 @@ jobs:
         id: run
         uses: ./
         with:
-          version: '0.5.1'
+          version: '0.6.0'
           command: run
           demo: 'true'
           duration: '1s'
