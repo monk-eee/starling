@@ -172,8 +172,14 @@ For your own test server, replace `--demo` with `--config questions.yaml`
 on the worker. `--home` addresses the controller; `target.url` in that file
 addresses the MCP service **from the worker's network namespace**. HTTP or
 server-verified HTTPS works independently of flock mTLS and OTLP. For an
-internal HTTPS endpoint, provision its CA in the runner or container trust
-store. The flock client certificate is never sent to an MCP target. If binding
+authenticated HTTPS MCP target, bind a bearer-token environment variable on
+the worker via `target.auth` (`bearer_env` + exact HTTPS `origin`) or
+`--bearer-env`/`--auth-origin` ([ADR-0007](docs/adr.d/0007-target-authentication.md));
+target auth never reuses `STARLING_FLOCK_*` or `OTEL_*` variables, rejects
+plaintext `http://` and redirects, and never emits credentials in diagnostics,
+live frames, reports, or OTLP telemetry. For an internal HTTPS endpoint,
+provision its CA in the runner or container trust store. The flock client
+certificate is never sent to an MCP target. If binding
 to a wildcard address inside a container, advertise the reachable DNS name
 to birds, not the wildcard printed as the listener address.
 

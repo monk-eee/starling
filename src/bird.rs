@@ -77,6 +77,8 @@ pub struct Bird {
         value_delimiter = ','
     )]
     report_formats: Option<Vec<report::Format>>,
+    #[command(flatten)]
+    auth: crate::auth::AuthOptions,
 }
 
 pub(crate) struct FlockClient {
@@ -307,6 +309,10 @@ impl Bird {
                 || self.config.is_some(),
             "--wait, --report, --format and --protocol require a local workload (--demo or --config)"
         );
+        ensure!(
+            !self.auth.is_set() || self.config.is_some(),
+            "--bearer-env and --auth-origin require --config"
+        );
         let reporter = Reporter {
             telemetry: telemetry.clone(),
             client: FlockClient::connect(&self.home)?,
@@ -339,22 +345,19 @@ impl Bird {
             let job = self
                 .config
                 .map(|path| -> Result<_> {
-                    Ok((
-                        Run::new(
-                            Config::read(
-                                &path,
-                                StartOptions {
-                                    report_formats: self.report_formats,
-                                    endpoint: self.endpoint,
-                                    protocol: self.protocol,
-                                    wait_ms: self.wait_ms,
-                                    ..Default::default()
-                                },
-                            )?,
-                            telemetry,
-                        ),
-                        report::reserve(self.report)?,
-                    ))
+                    let mut cfg = Config::read_with_auth(
+                        &path,
+                        StartOptions {
+                            report_formats: self.report_formats,
+                            endpoint: self.endpoint,
+                            protocol: self.protocol,
+                            wait_ms: self.wait_ms,
+                            ..Default::default()
+                        },
+                        &self.auth,
+                    )?;
+                    cfg.resolve_auth()?;
+                    Ok((Run::new(cfg, telemetry), report::reserve(self.report)?))
                 })
                 .transpose()?;
             reporter.observe(scheduler, job, signal).await

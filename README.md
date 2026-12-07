@@ -48,6 +48,14 @@ its full HTTP or HTTPS endpoint, then run:
 starling check --url "${MCP_URL:?set MCP_URL to your endpoint}"
 ```
 
+For an HTTPS endpoint requiring a bearer token, bind an environment variable
+name to that exact HTTPS origin on the machine running Starling:
+
+```sh
+MY_MCP_TOKEN="..." starling check --url "https://mcp.example.test/mcp" \
+  --bearer-env MY_MCP_TOKEN --auth-origin "https://mcp.example.test"
+```
+
 To try the built-in fixture, check all supported revisions, or supply a
 workload file instead:
 
@@ -161,8 +169,19 @@ within a session. A slower target naturally completes fewer requests.
   to test. HTTPS verifies the certificate chain and hostname against the
   client's platform trust store; no extra flag or build feature is needed.
   Plain HTTP is unencrypted. Redirects and proxies are disabled. Credentials,
-  queries and fragments are rejected in target URLs. MCP requests are
-  anonymous; [target authentication is proposed](docs/adr.d/0007-target-authentication.md).
+  queries and fragments are rejected in target URLs. Anonymous targets require
+  no extra configuration. For an authenticated HTTPS target
+  ([ADR-0007](docs/adr.d/0007-target-authentication.md)), bind a bearer-token
+  environment variable name (`[A-Z_][A-Z0-9_]*`, excluding `STARLING_FLOCK_*`
+  and `OTEL_*`) to one exact HTTPS origin (`https://host[:port]`) either in a
+  local workload under `target.auth` (`bearer_env`, `origin`, and optional
+  `endpoint`) or on the CLI with `--bearer-env VAR --auth-origin ORIGIN` (for
+  `run`, `check`, `bird`, and `validate`, but not both at once). Literal tokens
+  and arbitrary header maps are rejected, plaintext `http://` targets are
+  forbidden when auth is configured, browser YAML uploads cannot configure
+  `target.auth`, and missing, invalid, mismatched-origin, switched-endpoint, or
+  401/403-denied credentials fail closed without falling back to anonymous
+  access.
   Optionally add `target.endpoints` as a mapping of public aliases to other
   HTTP or HTTPS URLs. Choose **one endpoint per run**
   with `target.select: candidate` in YAML, `--endpoint candidate` on the CLI,
@@ -280,7 +299,7 @@ Setup appears as `initialize`, `server/discover`, or `session/startup` (auto), a
 `tools/list` discovery when a tool is called. Workload KPIs exclude setup
 and include all scheduled methods. For example `tools/list` is setup, while
 `task/tools/list/catalog` is a scheduled request. The operations table separates
-transport, protocol, JSON-RPC, capability, tool-result, assertion, timeout and
+auth, transport, protocol, JSON-RPC, capability, tool-result, assertion, timeout and
 cancellation outcomes. A tool call's latency includes its assertion, but not
 think time.
 

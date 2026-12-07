@@ -111,7 +111,10 @@ starling run --config examples/performance-gate.yaml --headless --report out/gat
   servers you own or have explicit permission to test.
 - **No real credentials or private data:** never put API keys, tokens,
   credentials in URLs, private prompts, internal paths, or raw target responses
-  in shared configs. Treat `run.name`, `task.name`, `task.title`,
+  in shared configs. For an authenticated HTTPS MCP target, reference a local
+  environment variable with `target.auth` (`bearer_env` and exact HTTPS
+  `origin`) or pass `--bearer-env VAR --auth-origin https://host[:port]` on the
+  machine running Starling. Treat `run.name`, `task.name`, `task.title`,
   `assert_match.label`, and endpoint aliases as **public**—Starling copies them
   into reports.
 - **Keep local workloads local:** run `starling init my-service.yaml` outside
