@@ -377,6 +377,19 @@ class CommandAndArgvTests(unittest.TestCase):
                 with self.assertRaises(action.ActionError):
                     action.validate_and_build_argv(self.bin_path, cfg, self.report_dir)
 
+    def test_assert_input_only_forwards_flag_for_workload_runs(self):
+        env = {"INPUT_COMMAND": "run", "INPUT_CONFIG": "starling.yaml", "INPUT_ASSERT": "true"}
+        argv = action.validate_and_build_argv(self.bin_path, action.load_inputs(env), self.report_dir)
+        self.assertEqual(argv, [str(self.bin_path), "run", "--headless", "--assert",
+                                "--config", "starling.yaml", "--report", str(self.report_dir)])
+        for command, demo in [("setup", "false"), ("check", "false"), ("run", "true")]:
+            with self.subTest(command=command, demo=demo):
+                inputs = action.load_inputs({"INPUT_COMMAND": command, "INPUT_DEMO": demo, "INPUT_ASSERT": "true"})
+                with self.assertRaisesRegex(action.ActionError, "'assert' requires command 'run' without demo"):
+                    action.validate_and_build_argv(self.bin_path, inputs, self.report_dir)
+        with self.assertRaisesRegex(action.ActionError, "Invalid boolean value for 'assert'"):
+            action.load_inputs({"INPUT_ASSERT": "yes"})
+
     def test_parse_bool_rejects_non_boolean(self):
         self.assertTrue(action.parse_bool("true", "demo"))
         self.assertFalse(action.parse_bool("FALSE", "demo"))
@@ -466,6 +479,54 @@ class JobSummaryFormattingTests(unittest.TestCase):
             "ANOTHER_PRIVATE_LABEL",
         ):
             self.assertNotIn(forbidden, md)
+
+    def test_performance_contract_table_from_summary_json(self):
+        limits = [
+            ("error_rate", "<= 1%", 0, "%"),
+            ("p95", "< 1s 50ms", 95, "ms"),
+            ("p99", "< 2s", 120, "ms"),
+            ("min_requests", ">= 50", 60, "requests"),
+            ("throughput", ">= 10 req/s", 12, "req/s"),
+            ("initialize_success_rate", ">= 99%", 100, "%"),
+            ("protocol_violations", "== 0", 0, "violations"),
+            ("tool_error_rate", "< 1%", 0, "%"),
+        ]
+        secret = "PRIVATE_PAYLOAD"
+        with TemporaryDirectory() as tmp:
+            for status, passed, value, observed, result in [
+                ("passed", True, 0, "0 %", "PASS"),
+                ("failed", False, 5, "5 %", "FAIL"),
+                ("incomplete", None, None, "no samples", "INCOMPLETE"),
+            ]:
+                with self.subTest(status=status):
+                    checks = [
+                        dict(metric=m, expected=e, observed=n, unit=u, passed=True, arguments=secret)
+                        for m, e, n, u in limits
+                    ]
+                    checks[-1].update(passed=passed, observed=value)
+                    report = {"acceptance": {"status": status, "checks": checks}, "prompt": secret,
+                              "target": "https://example.test/" + secret}
+                    (Path(tmp) / "summary.json").write_text(json.dumps(report), encoding="utf-8")
+                    md = action.render_step_summary("run", Path(tmp), exit_code=int(not passed))
+                    self.assertIn(f"#### Performance Contract\n\n**Status:** `{status}`", md)
+                    self.assertIn("| Metric | Expected | Observed | Result |", md)
+                    for m, e, n, u in limits[:-1]:
+                        self.assertIn(f"| `{m}` | `{e}` | {n} {u} | `PASS` |", md)
+                    self.assertIn(f"| `tool_error_rate` | `< 1%` | {observed} | `{result}` |", md)
+                    self.assertNotIn(secret, md)
+
+    def test_contract_summary_does_not_echo_unrecognized_report_values(self):
+        secret = "https://example.test/private?token=SYNTHETIC"
+        md = action.format_run_summary({
+            "status": secret, "protocols": [secret],
+            "acceptance": {"status": secret, "checks": [
+                dict(metric=secret, expected=secret, observed=secret, unit=secret),
+                dict(metric="p99", expected="< 10ms " + secret, observed=10, unit=secret),
+            ]},
+        })
+        self.assertNotIn(secret, md)
+        self.assertIn("| `unknown` | `-` | - | `INCOMPLETE` |", md)
+        self.assertIn("| `p99` | `-` | - | `INCOMPLETE` |", md)
 
     def test_render_step_summary_handles_missing_summary_json_cleanly(self):
         with TemporaryDirectory(prefix="starling-summary-missing-") as tmp:
