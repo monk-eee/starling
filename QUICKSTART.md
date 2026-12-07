@@ -14,14 +14,13 @@ On macOS or Linux with [Homebrew](https://brew.sh/), install `starling` from
 
 ```sh
 brew install monk-eee/tap/starling
-starling --version  # starling 0.6.0
+starling --version  # starling 0.7.0
 ```
 
 Releases `v0.5.1` and later ship prebuilt macOS and Linux tarballs (`aarch64`
 and `x86_64`) on GitHub Releases for fast binary installs via Homebrew
 (`v0.5.0` builds from the bundled crates.io archive with no Node.js
-prerequisite; `v0.6.0` release binaries become available once the `v0.6.0` tag
-is published).
+prerequisite).
 
 You can also install `starling` directly from crates.io with Cargo and no
 Node.js or npm prerequisite (Rust 1.99+ and a native linker such as Xcode
@@ -29,7 +28,7 @@ Command Line Tools on macOS or `build-essential` on Debian/Ubuntu):
 
 ```sh
 cargo install --locked starling-flock
-starling --version  # starling 0.6.0
+starling --version  # starling 0.7.0
 ```
 
 The crates.io package name is `starling-flock`; the installed executable is
@@ -42,17 +41,17 @@ pins [1.99.1](rust-toolchain.toml)), Node.js 22.12+ with npm, and a native
 linker. Build the web assets first: Cargo embeds them in the binary.
 
 ```sh
-git clone --branch v0.6.0 https://github.com/monk-eee/starling.git
+git clone --branch v0.7.0 https://github.com/monk-eee/starling.git
 cd starling
 npm --prefix web ci
 npm --prefix web run build
 cargo install --path . --locked
-starling --version  # starling 0.6.0
+starling --version  # starling 0.7.0
 ```
 
 If `starling` is not found after installing, add Cargo's bin directory to
 your shell's `PATH` (usually `export PATH="$HOME/.cargo/bin:$PATH"`).
-To build the development version from `main`, omit `--branch v0.6.0` when
+To build the development version from `main`, omit `--branch v0.7.0` when
 cloning.
 
 Once installed, the binary contains the dashboard, fixture and starter YAML.
@@ -225,11 +224,10 @@ acceptance gates](README.md#use-conformance-and-performance-as-deployment-gates)
 The workload command saves its report even when a performance threshold fails.
 
 For CI, [run upstream MCP conformance first, then Starling under load](docs/GITHUB-ACTION.md#two-stage-ci-workflow).
-The `v0.6.0` workload contract supports `error_rate`, `p95`, `p99`, and
-`min_requests`. On `main` (next release, `v0.7.0+`), you can also gate
-`throughput`, `initialize_success_rate`, `protocol_violations`, and `tool_error_rate`.
-Use `starling run --assert` with that CLI to require a contract. The Action
-equivalent is `assert: 'true'`; leave it off with the default `0.6.0` CLI.
+The workload contract supports `error_rate`, `p95`, `p99`, `min_requests`,
+`throughput`, `initialize_success_rate`, `protocol_violations`, and
+`tool_error_rate` (the last four need `v0.7.0` or later). Use `starling run
+--assert` to require a contract; the Action equivalent is `assert: 'true'`.
 
 An offline `index.html` displays saved results; it is **not a control page**.
 For live controls, keep `starling demo --web` or `starling run --web` running

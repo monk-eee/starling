@@ -1,7 +1,7 @@
 [package]
 rust-version = "1.99"
 name = "starling-flock"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 license = "MIT"
 description = "MCP workload runner and live performance dashboard"

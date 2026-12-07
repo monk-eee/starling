@@ -6,6 +6,42 @@ versions are available from [GitHub Releases](https://github.com/monk-eee/starli
 
 ## Unreleased
 
+## 0.7.0 - 2026-12-08
+
+### Added
+
+- MCP-aware workload performance contracts, scoped by the proposed
+  [ADR-0010](docs/adr.d/0010-product-boundary-and-contracts.md) product
+  boundary (upstream MCP conformance first, then Starling for workload
+  correctness and performance under load). The `assert:` mapping can now gate
+  `throughput`, `initialize_success_rate` (handshake success),
+  `protocol_violations` and `tool_error_rate` alongside `error_rate`, `p95`,
+  `p99` and `min_requests`, with per-rule results in the CLI, JSON summary and
+  JUnit report. `starling run --assert` requires a workload contract before
+  starting, so a missing contract fails the run instead of silently skipping
+  the gate.
+- Baseline comparison and regression detection. `starling run --baseline
+  <PATH>` compares a run with a saved report directory or `summary.json` and
+  writes `comparison.json` with baseline, current and delta values for latency
+  percentiles, throughput, error rates, protocol violations and handshake
+  success. Optional `baseline:` regression rules gate the exit status and JUnit
+  report, the offline HTML report shows a baseline comparison panel, and
+  `starling compare` diffs two saved reports without sending requests.
+- GitHub Action `assert` input: set `assert: 'true'` with `command: run` to
+  pass `--assert` and fail a workload run whose contract is missing. The Job
+  Summary shows each performance contract threshold, observation and verdict.
+  The input defaults to off.
+- GitHub Action `baseline` input: pass a saved baseline `summary.json` or
+  report directory to a workload run (`--baseline`). The Job Summary shows
+  aggregate metric changes and regression verdicts without exposing run names
+  or targets. Leaving `baseline` empty keeps the invocation unchanged.
+- A [two-stage CI workflow](docs/GITHUB-ACTION.md#two-stage-ci-workflow) guide:
+  run the official MCP conformance framework first, then Starling under load.
+
+### Changed
+
+- The GitHub Action installs Starling `0.7.0` by default.
+
 ## 0.6.0 - 2026-12-07
 
 ### Added

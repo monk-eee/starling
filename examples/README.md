@@ -93,9 +93,9 @@ starling run --config examples/performance-gate.yaml --headless --report out/gat
 
 `starling check` here is a smoke test. For upstream spec compliance followed
 by workload correctness under concurrency, use the [two-stage CI workflow](../docs/GITHUB-ACTION.md#two-stage-ci-workflow).
-With `v0.6.0`, limit the workload's `assert:` mapping to `error_rate`, `p95`,
-`p99`, and `min_requests`. On `main` (next release, `v0.7.0+`), it also accepts
-`throughput`, `initialize_success_rate`, `protocol_violations`, and `tool_error_rate`.
+The workload's `assert:` mapping accepts `error_rate`, `p95`, `p99`,
+`min_requests`, `throughput`, `initialize_success_rate`, `protocol_violations`,
+and `tool_error_rate` (the last four need `v0.7.0` or later).
 Add `--assert` to the `run` command to fail if the contract is missing; the
 matching Action input is `assert: 'true'`. Neither is needed to evaluate rules
 already present in the file.
