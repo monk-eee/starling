@@ -44,6 +44,106 @@ async function stopChild(child) {
   await new Promise(resolve => { child.once("exit", resolve); child.kill(); });
 }
 
+function runCli(args) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(binary, args, { cwd: root, stdio: ["ignore", "pipe", "pipe"],
+      env: { ...process.env, STARLING_TELEMETRY: "none" } });
+    let stdout = "", stderr = "";
+    child.stdout.on("data", chunk => { stdout += chunk; });
+    child.stderr.on("data", chunk => { stderr += chunk; });
+    child.once("error", reject);
+    child.once("exit", code => resolve({ code, stdout, stderr }));
+  });
+}
+
+test("an offline report answers what changed against a saved baseline", async ({ page }, info) => {
+  test.setTimeout(60000);
+  const children = [];
+  try {
+    const target = await launch(["fixture", "--listen", "127.0.0.1:0"], "Fixture: ", children);
+    const dir = info.outputPath("compare");
+    await mkdir(dir, { recursive: true });
+    const workload = async (name, rules) => {
+      const file = join(dir, `${name}.yaml`);
+      await writeFile(file, JSON.stringify({ run: { name: "Baseline compare", duration: "1s", seed: 7 },
+        target: { url: target, protocol: "2025-11-25" }, load: { users: 1, wait: 0, timeout: "3s" },
+        report: { formats: ["html", "json"] },
+        tasks: [{ tool: "echo", weight: 1, arguments: { text: "PRIVATE_COMPARE_PAYLOAD" } }],
+        ...(rules && { baseline: rules }) }));
+      return file;
+    };
+    const synthetic = async (name, ms, count) => {
+      const file = join(dir, `${name}.json`);
+      await writeFile(file, JSON.stringify({ schema_version: 1, status: "completed", elapsed_ms: 1000,
+        run: { name, target_origin: "http://127.0.0.1:1" }, operations: {},
+        calls: { count, failed: 0, p50_ms: ms, p95_ms: ms, p99_ms: ms, outcomes: { success: count } } }));
+      return file;
+    };
+    const run = async (name, rules, baseline, ok = true) => {
+      const report = join(dir, name);
+      const result = await runCli(["run", "--headless", "--config", await workload(name, rules), "--report", report,
+        ...(baseline ? ["--baseline", baseline] : [])]);
+      expect(result.code === 0, result.stderr).toBe(ok);
+      return { report, ...result };
+    };
+    const region = page.getByRole("region", { name: "Baseline comparison" });
+    const verdict = region.getByRole("status", { name: "Regression verdict" });
+    const open = async (report, label) => {
+      if (label) await captureCoverage(page, info, label);
+      await page.goto(pathToFileURL(join(report, "index.html")).href);
+      await expect(page.getByText("Offline report", { exact: true })).toBeVisible();
+    };
+
+    const saved = await run("saved");
+    await open(saved.report);
+    await expect(region).toHaveCount(0);
+
+    const passed = await run("passed", { p95_regression: "<= 100000%", throughput_drop: "<= 100%",
+      error_rate_increase: "<= 100%", protocol_violations_increase: 0, tool_error_rate_increase: "<= 100%" }, saved.report);
+    expect(passed.stdout).toContain("Regression gate: passed");
+    const comparison = JSON.parse(await readFile(join(passed.report, "comparison.json"), "utf8"));
+    expect(comparison.regression.status).toBe("passed");
+    expect(comparison.baseline.name).toBe("Baseline compare");
+    expect(JSON.parse(await readFile(join(passed.report, "summary.json"), "utf8")).comparison).toEqual(comparison);
+    await open(passed.report, "saved");
+    await expect(verdict).toHaveText("Regression passed");
+    await expect(region.getByRole("row")).toHaveCount(9 + 6);
+    await expect(region.getByText("Pass", { exact: true })).toHaveCount(5);
+    await expect(region.getByRole("row", { name: /^Protocol violations/ }).getByRole("cell"))
+      .toHaveText(["0", "0", "0"]);
+
+    const fast = await synthetic("fast", 0.001, 100000);
+    const failed = await run("failed", { p95_regression: "<= 15%" }, fast, false);
+    expect(failed.stderr).toContain("baseline regression gate failed: p95 = ");
+    await open(failed.report, "passed");
+    await expect(verdict).toHaveText("Regression failed");
+    await expect(page.getByRole("status", { name: "Run status" })).toHaveText("failed");
+    await expect(region.getByRole("row", { name: /^p95_regression/ })).toContainText("Fail");
+    await expect(region.getByRole("row", { name: /^p95 / })).toContainText("+");
+    await expect(region.getByRole("row", { name: /^Tool error rate/ })).toContainText("\u2014");
+
+    const incomplete = await run("incomplete", { tool_error_rate_increase: "<= 1%" }, fast, false);
+    expect(incomplete.stderr).toContain("baseline regression gate incomplete");
+    await open(incomplete.report, "failed");
+    await expect(verdict).toHaveText("Regression incomplete");
+    await expect(region.getByText("Not evaluated", { exact: true })).toHaveCount(1);
+
+    const unruled = await run("unruled", null, await synthetic("slow", 100000, 1));
+    expect(unruled.stdout).not.toContain("Regression gate");
+    await open(unruled.report, "incomplete");
+    await expect(region).toBeVisible();
+    await expect(verdict).toHaveCount(0);
+    await expect(region.getByRole("row", { name: /^p95 / })).toContainText("(-");
+    for (const report of [passed.report, failed.report, unruled.report]) {
+      for (const file of ["index.html", "comparison.json"]) {
+        expect(await readFile(join(report, file), "utf8")).not.toContain("PRIVATE_COMPARE_PAYLOAD");
+      }
+    }
+  } finally {
+    await Promise.all(children.reverse().map(stopChild));
+  }
+});
+
 test("start, receive live metrics, reconnect, stop and reopen the same report offline", async ({ page, context, request }, info) => {
   const children = [];
   const errors = [];

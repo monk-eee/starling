@@ -269,6 +269,52 @@ eight rules. Pin the MCP revision when gating handshake success: automatic
 negotiation records a combined `session/startup`, not a sample for either
 named handshake. Failed and incomplete contracts exit nonzero and retain the report.
 
+### Compare against a baseline
+
+[Baseline comparison](src/compare.rs) answers *what changed, and can I prove
+it?* ([ADR-0010](docs/adr.d/0010-product-boundary-and-contracts.md)). Save a
+completed run, then pass its report directory or `summary.json` to the next run:
+
+```sh
+starling run --headless --config examples/performance-gate.yaml --report out/baseline
+starling run --headless --config examples/performance-gate.yaml --report out/candidate \
+  --baseline out/baseline
+starling compare --baseline out/baseline --current out/candidate \
+  --config examples/performance-gate.yaml --json --output out/comparison.json
+```
+
+`run --baseline` reads and validates the baseline before reserving a report
+directory or sending requests. A baseline must be a schema-1 summary from a
+`completed` run with workload samples. The comparison is written as
+`comparison.json` in the report bundle and also embedded as `comparison` in
+`summary.json`, `summary.yaml` and the offline HTML report. It records
+baseline, current and delta for p50/p95/p99 (ms and percent change), throughput
+(req/s and percent change), error rate, tool error rate and handshake success
+(percentage points), protocol violations (count) and p95, error rate and count
+for each operation present in both runs. Comparison reads only aggregate
+fields; it never reads or copies workload payloads, and loader errors report
+a line and column rather than document values.
+
+Regression rules live under `baseline:` in the workload and apply only when a
+baseline is supplied, so existing runs are unaffected:
+
+| Rule | Fails when | Example |
+| --- | --- | --- |
+| `p50_regression`, `p95_regression`, `p99_regression` | current percentile rises by more than the percentage | `"<= 15%"` |
+| `throughput_drop` | current req/s falls by more than the percentage | `"<= 10%"` |
+| `error_rate_increase`, `tool_error_rate_increase` | the rate rises by more than the percentage points | `"<= 0.1%"` |
+| `protocol_violations_increase` | violations rise by more than the count (`==`, `<=`, `<` or a bare integer) | `0` |
+
+Rules reject unknown keys and explicit nulls like `assert`. A failed or
+incomplete regression check (for example a rate with no samples on either
+side, or a stopped run) makes `run` exit nonzero after saving the bundle and
+adds a `performance.regression` JUnit case. `run --assert` accepts either an
+`assert` section or `--baseline` with `baseline:` rules, and fails closed
+without one. `starling compare` sends no requests; it exits nonzero only when
+`--config` rules fail or are incomplete, and `--output` must name a new file.
+Check lines read like
+`p95 = 643.0 ms | baseline = 481.0 ms | regression = +33.7% | expected <= 15% [FAILED]`.
+
 The [report writer](src/report.rs) uses the same serializers for the selected
 on-disk artifacts and live downloads. Run the CLI report-format regression
 (`cargo test --locked --test cli report_format_selection`) when changing that

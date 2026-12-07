@@ -17,6 +17,7 @@ use thread_aware::unaware;
 
 use crate::{
     acceptance::{Criteria, GateResult},
+    compare::{Comparison, Measurements},
     config::{Config, MAX_DURATION, Method, Protocol, RunMode, StartOptions, Task},
     mcp::Session,
     metrics::{Metrics, Outcome, Point, Summary},
@@ -74,6 +75,8 @@ pub struct RunInfo {
     pub requests: Vec<String>,
     #[serde(rename = "assert", skip_serializing_if = "Option::is_none")]
     pub acceptance: Option<Criteria>,
+    #[serde(rename = "baseline", skip_serializing_if = "Option::is_none")]
+    pub regression: Option<crate::compare::Criteria>,
 }
 
 impl From<&Config> for RunInfo {
@@ -102,6 +105,7 @@ impl From<&Config> for RunInfo {
             seed: cfg.run.seed,
             requests: cfg.tasks.iter().map(|t| t.operation()).collect(),
             acceptance: cfg.acceptance,
+            regression: cfg.regression,
         }
     }
 }
@@ -115,6 +119,8 @@ pub struct Overview {
     pub reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub acceptance: Option<GateResult>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comparison: Option<Comparison>,
     pub elapsed_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub open_interval: Option<Point>,
@@ -229,10 +235,10 @@ impl State {
         self.metrics.seal(elapsed, finish);
         let (calls, operations) = self.metrics.summarize();
         let elapsed_ms = elapsed.as_millis() as u64;
-        let acceptance = if finish {
+        let (acceptance, comparison) = if finish {
             self.finalize(&calls, &operations, elapsed_ms, cfg)
         } else {
-            None
+            (None, None)
         };
         self.sequence += 1;
         let assertions = cfg
@@ -253,6 +259,7 @@ impl State {
                 status: self.status,
                 reason: self.failure.clone(),
                 acceptance,
+                comparison,
                 elapsed_ms,
                 open_interval: if finish {
                     None
@@ -276,7 +283,7 @@ impl State {
         operations: &BTreeMap<String, Summary>,
         elapsed_ms: u64,
         cfg: &Config,
-    ) -> Option<GateResult> {
+    ) -> (Option<GateResult>, Option<Comparison>) {
         if cfg.run.mode == RunMode::Once
             && self.failure.is_none()
             && calls.count < cfg.tasks.len() as u64
@@ -287,12 +294,18 @@ impl State {
                 cfg.tasks.len()
             ));
         }
-        let gate = cfg.acceptance.as_ref().map(|c| {
-            c.evaluate(
-                calls,
-                operations,
-                elapsed_ms,
-                !self.stopped_by_user && self.failure.is_none(),
+        let finished = !self.stopped_by_user && self.failure.is_none();
+        let gate = cfg
+            .acceptance
+            .as_ref()
+            .map(|c| c.evaluate(calls, operations, elapsed_ms, finished));
+        let comparison = cfg.baseline.as_deref().map(|baseline| {
+            Comparison::new(
+                baseline,
+                cfg.into(),
+                &Measurements::observed(elapsed_ms, calls, operations),
+                cfg.regression.as_ref(),
+                finished,
             )
         });
         if self.failure.is_none() {
@@ -301,7 +314,9 @@ impl State {
             } else if !self.stopped_by_user && calls.count == 0 {
                 Some("no workload requests completed before the deadline".into())
             } else {
-                gate.as_ref().and_then(GateResult::failure)
+                gate.as_ref()
+                    .and_then(GateResult::failure)
+                    .or_else(|| comparison.as_ref().and_then(Comparison::failure))
             };
         }
         self.status = if self.failure.is_some() {
@@ -311,7 +326,7 @@ impl State {
         } else {
             Status::Completed
         };
-        gate
+        (gate, comparison)
     }
 }
 

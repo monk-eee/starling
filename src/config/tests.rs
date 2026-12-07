@@ -62,6 +62,13 @@ fn malformed_acceptance_criteria_cannot_silently_disable_the_gate() {
             "{bad}"
         );
     }
+    for bad in ["null", "{}", "['<= 15%']", "{p95: '<= 15%'}"] {
+        let yaml = format!("{STARTER_YAML}\nbaseline: {bad}\n");
+        assert!(
+            Config::from_yaml(&yaml, Default::default()).is_err(),
+            "baseline: {bad}"
+        );
+    }
 }
 
 #[test]

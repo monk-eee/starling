@@ -118,6 +118,10 @@ fn tracked_public_examples_validate_without_network() {
                 stdout.contains("Performance assertions:"),
                 "expected performance assertions summary for {name}: {stdout}"
             );
+            assert!(
+                stdout.contains("Baseline regression rules (apply with --baseline):"),
+                "expected baseline rules summary for {name}: {stdout}"
+            );
         }
     }
 }
