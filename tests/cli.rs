@@ -937,7 +937,13 @@ async fn performance_thresholds_gate_the_exit_and_persist_scheduled_measurements
         let workload = format!(
             "{yaml}\nassert:\n  error_rate: '< 0.1%'\n  p95: '< {p95}'\n  p99: '< 15s'\n  min_requests: {minimum}\n"
         );
-        let (work, s) = run_file(workload, "deployment.yaml", &[], pass).await;
+        let (work, s) = run_file(
+            workload,
+            "deployment.yaml",
+            if pass { &[] } else { &["--assert"][..] },
+            pass,
+        )
+        .await;
         let dir = work.path().join("report");
         assert_eq!(s["calls"]["failed"], 0);
         assert_eq!(s["status"], if pass { "completed" } else { "failed" });

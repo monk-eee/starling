@@ -83,6 +83,12 @@ enum Command {
     },
     /// Run a workload and persist a new report bundle.
     Run {
+        /// Require an assert section before starting the workload.
+        #[arg(long = "assert")]
+        require_assert: bool,
+        /// Workload file (alternative to --config).
+        #[arg(value_name = "FILE", conflicts_with = "config")]
+        workload: Option<PathBuf>,
         /// TOML or YAML workload file.
         #[arg(long, default_value = DEFAULT_PATH)]
         config: PathBuf,
@@ -109,7 +115,7 @@ struct RunOutput {
     /// Dashboard address. Port 0 selects a free port.
     #[arg(long, value_parser = loopback_addr, requires = "web")]
     listen: Option<SocketAddr>,
-    /// Separate gRPC telemetry listener (default: a free loopback port). Non-loopback requires mTLS.
+    /// Separate Protobuf-over-HTTP/1.1 telemetry listener (default: a free loopback port). Non-loopback requires mTLS.
     #[arg(long, requires = "web", value_name = "IP:PORT")]
     bird_listen: Option<SocketAddr>,
     /// New report directory; defaults to a unique path under out/.
@@ -280,11 +286,16 @@ async fn execute(scheduler: Scheduler, command: Command, telemetry: Arc<Telemetr
         }
         Command::Run {
             config,
+            require_assert,
+            workload,
             options,
             auth,
             output,
         } => {
-            let mut cfg = Config::read_with_auth(&config, options, &auth)?;
+            let mut cfg = Config::read_with_auth(&workload.unwrap_or(config), options, &auth)?;
+            if require_assert && cfg.acceptance.is_none() {
+                bail!("--assert requires an assert section in the workload config");
+            }
             cfg.resolve_auth()?;
             run_workload(
                 scheduler,
@@ -404,14 +415,7 @@ fn finish(dir: &std::path::Path, frame: &runner::Frame) -> Result<()> {
     if let Some(gate) = &frame.view.acceptance {
         println!("Performance gate: {}", gate.status.label());
         for check in &gate.checks {
-            println!(
-                "  {check} ({})",
-                match check.passed {
-                    Some(true) => "pass",
-                    Some(false) => "fail",
-                    None => "not evaluated",
-                }
-            );
+            println!("  {check} ({})", check.verdict());
         }
     }
     if !frame.view.assertions.is_empty() {

@@ -256,8 +256,18 @@ Keep both CLI gates independent of pipeline providers: the caller orchestrates
 `check` and `run`, consumes their exit statuses, and publishes their existing
 report directories. The [deployment example](README.md#use-conformance-and-performance-as-deployment-gates)
 uses no provider-specific API. Workload [acceptance criteria](src/acceptance.rs)
-are evaluated once, after drain, against the same `calls` summary used for the
-report, never against live ticks or a fleet-wide average.
+are evaluated once after drain. `starling run <file> --assert` (also available
+with `--config <file>`) requires
+an `assert` section before starting; without the flag, a configured contract is
+still enforced. Workload latency, error rate and count exclude setup. Throughput
+divides that count by the run's elapsed seconds. Handshake success covers
+`initialize` and `server/discover`, protocol violations count both protocol and
+version errors on **all** operations, and tool error rate counts tool errors
+only among `tools/call/*` operations. A rate with no samples is incomplete,
+not a pass. See the [fixture contract](examples/performance-gate.yaml) for all
+eight rules. Pin the MCP revision when gating handshake success: automatic
+negotiation records a combined `session/startup`, not a sample for either
+named handshake. Failed and incomplete contracts exit nonzero and retain the report.
 
 The [report writer](src/report.rs) uses the same serializers for the selected
 on-disk artifacts and live downloads. Run the CLI report-format regression

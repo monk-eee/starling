@@ -4,7 +4,7 @@
 #   Terminal 1: starling fixture
 #   Terminal 2: starling validate --config examples/performance-gate.yaml
 #               starling check --config examples/performance-gate.yaml --report out/gate-conformance
-#               starling run --config examples/performance-gate.yaml --headless --report out/gate-workload
+#               starling run --assert --config examples/performance-gate.yaml --headless --report out/gate-workload
 #
 # Only test MCP servers you own or have explicit permission to test.
 # Never put credentials, secrets, or private endpoints in shared configs.
@@ -24,13 +24,17 @@ conformance:
     - "2025-11-25"
     - "2026-07-28"
 
-# Evaluated by `starling run` over completed scheduled requests (excluding setup/discovery).
+# Latency, error rate and request volume measure scheduled requests, not setup.
 # Any rule failure exits nonzero while still saving the report bundle.
 assert:
   error_rate: "< 0.1%"
   p95: "< 500ms"
   p99: "< 1000ms"
   min_requests: 20
+  throughput: ">= 2 req/s"
+  initialize_success_rate: "== 100%" # initialize and server/discover handshakes
+  protocol_violations: 0 # across setup, discovery and workload operations
+  tool_error_rate: "<= 0%" # tool errors as a percentage of tools/call requests
 
 # Write human-readable HTML alongside machine-readable JSON and CI JUnit XML.
 report:

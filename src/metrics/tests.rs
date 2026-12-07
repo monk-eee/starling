@@ -16,13 +16,13 @@ fn performance_gate_uses_merged_workload_samples_and_exact_boundaries() {
     for _ in 0..100 {
         m.record("initialize", ms(1), ms(800), Outcome::Timeout);
     }
-    let calls = m.summarize().0;
+    let (calls, operations) = m.summarize();
     for (op, passes) in [("<", false), ("<=", true)] {
         let criteria: Criteria = toml::from_str(&format!(
             "error_rate = '{op} 0.1%'\np95 = '{op} 1ms'\np99 = '{op} 2ms'\nmin_requests = 1000"
         ))
         .unwrap();
-        let result = criteria.evaluate(&calls, true);
+        let result = criteria.evaluate(&calls, &operations, 1000, true);
         assert_eq!(result.status == GateStatus::Passed, passes);
         let rows: Vec<_> = result.checks.iter().map(|c| (c.metric, c.passed)).collect();
         assert_eq!(
@@ -34,12 +34,99 @@ fn performance_gate_uses_merged_workload_samples_and_exact_boundaries() {
                 ("min_requests", Some(true))
             ]
         );
-        let partial = criteria.evaluate(&calls, false);
+        let partial = criteria.evaluate(&calls, &operations, 1000, false);
         assert!(
             partial.status == GateStatus::Incomplete
                 && partial.checks.iter().all(|c| c.passed.is_none())
         );
     }
+}
+
+#[test]
+fn mcp_contracts_use_metric_specific_samples_and_strict_bounds() {
+    let ms = Duration::from_millis;
+    let mut m = Metrics::new(ms(1000));
+    for (name, outcome) in [
+        ("initialize", Outcome::Success),
+        ("server/discover", Outcome::ProtocolVersion),
+        ("tools/list", Outcome::Protocol),
+        ("tools/call/echo", Outcome::Success),
+        ("tools/call/reject", Outcome::ToolError),
+        ("task/tools/list", Outcome::Protocol),
+    ] {
+        m.record(name, ms(1), ms(1), outcome);
+    }
+    let (calls, ops) = m.summarize();
+    for (throughput, handshake, protocol, tool, pass) in [
+        (">= 12.5/s", "50%", "3", "<= 50%", true),
+        ("> 12 req/s", ">= 50%", "'<= 3'", "< 50.000001%", true),
+        (">= 12.5 req/s", "> 49.999999%", "'== 3'", "<= 50%", true),
+        ("> 12.5 req/s", "> 50%", "'< 3'", "< 50%", false),
+        (">= 13/s", "== 100%", "0", "<= 49.999999%", false),
+    ] {
+        let c: Criteria = toml::from_str(&format!("throughput='{throughput}'\ninitialize_success_rate='{handshake}'\nprotocol_violations={protocol}\ntool_error_rate='{tool}'")).unwrap();
+        c.validate().unwrap();
+        let result = c.evaluate(&calls, &ops, 240, true);
+        assert_eq!(result.status == GateStatus::Passed, pass);
+        assert!(result.checks.iter().all(|c| c.passed == Some(pass)));
+        let json = serde_json::to_value(result).unwrap();
+        for (i, (value, unit)) in [
+            (12.5, "req/s"),
+            (50.0, "%"),
+            (3.0, "violations"),
+            (50.0, "%"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(json["checks"][i]["observed"].as_f64(), Some(value));
+            assert_eq!(json["checks"][i]["unit"], unit);
+        }
+        let missing = c.evaluate(&calls, &BTreeMap::new(), 0, true);
+        assert!(missing.status == GateStatus::Incomplete);
+        for check in missing
+            .checks
+            .iter()
+            .filter(|c| c.metric != "protocol_violations")
+        {
+            assert!(check.passed.is_none());
+            assert!(serde_json::to_value(check).unwrap()["observed"].is_null());
+        }
+        let stopped = c.evaluate(&calls, &ops, 240, false);
+        assert!(
+            stopped.status == GateStatus::Incomplete
+                && stopped.checks.iter().all(|c| c.passed.is_none())
+        );
+        assert!(serde_json::to_value(stopped).unwrap()["checks"][0]["observed"].is_null());
+    }
+}
+
+#[test]
+fn percentage_decisions_do_not_round_near_exact_integer_boundaries() {
+    let total = 1u64 << 54;
+    let summary = Summary {
+        count: total,
+        failed: total - 1,
+        outcomes: BTreeMap::from([(Outcome::Success, 1), (Outcome::ToolError, total - 1)]),
+        ..Default::default()
+    };
+    let ops = BTreeMap::from([
+        (
+            "initialize".into(),
+            Summary {
+                count: total,
+                failed: 1,
+                outcomes: BTreeMap::from([(Outcome::Success, total - 1), (Outcome::Timeout, 1)]),
+                ..Default::default()
+            },
+        ),
+        ("tools/call/example".into(), summary.clone()),
+    ]);
+    let c: Criteria =
+        toml::from_str("initialize_success_rate = '== 100%'\ntool_error_rate = '< 100%'").unwrap();
+    let result = c.evaluate(&summary, &ops, 1, true);
+    assert_eq!(result.checks[0].passed, Some(false));
+    assert_eq!(result.checks[1].passed, Some(true));
 }
 
 #[test]
