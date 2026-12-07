@@ -15,6 +15,7 @@ this directory for choices that a future change might otherwise undo.
 | [0007: Scope authentication to the MCP target](0007-target-authentication.md) | Proposed | Future target credentials, HTTPS and keeping secrets out of reports |
 | [0008: Replace Tokio with Oxidizer and native transports](0008-oxidizer-runtime.md) | Proposed | Zero-Tokio runtime and protocol replacement, native transport parity and safe public examples |
 | [0009: Publish Starling to crates.io as `starling-flock`](0009-crates-io-starling-flock.md) | Proposed | Crate naming, `Cargo.toml` package allowlist, embedded dashboard packaging and crates.io release automation |
+| [0010: Separate workload performance contracts from official MCP conformance](0010-product-boundary-and-contracts.md) | Proposed | Product scope, `starling check` versus upstream conformance, dashboard panels, transports, performance contracts and baseline comparison |
 
 These are proposals, **not historical approvals**. Each product record links
 to the implementation and a check for the current behavior. A passing test
