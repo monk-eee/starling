@@ -129,6 +129,10 @@ pub struct Target {
     pub selected: Option<String>,
     #[serde(default)]
     pub protocol: Protocol,
+    #[serde(default)]
+    pub auth: Option<crate::auth::TargetAuth>,
+    #[serde(skip)]
+    pub resolved_auth: Option<crate::auth::ResolvedAuth>,
 }
 
 impl Target {
@@ -136,6 +140,23 @@ impl Target {
         match &self.selected {
             Some(name) => &self.endpoints[name],
             None => &self.url,
+        }
+    }
+
+    pub fn endpoint_name(&self) -> &str {
+        self.selected.as_deref().unwrap_or("default")
+    }
+
+    fn pin_auth_endpoint(&mut self) {
+        if let Some(auth) = &mut self.auth
+            && auth.endpoint.is_none()
+        {
+            let initial = self
+                .selected
+                .as_deref()
+                .filter(|name| *name != "default")
+                .unwrap_or("default");
+            auth.endpoint = Some(initial.to_owned());
         }
     }
 }
@@ -508,7 +529,11 @@ impl Config {
         Ok(self)
     }
 
-    pub fn read(path: &Path, options: StartOptions) -> Result<Self> {
+    pub fn read_with_auth(
+        path: &Path,
+        options: StartOptions,
+        cli_auth: &crate::auth::AuthOptions,
+    ) -> Result<Self> {
         let mut text = String::new();
         File::open(path)
             .and_then(|f| {
@@ -517,24 +542,68 @@ impl Config {
             })
             .with_context(|| format!("reading workload {}", path.display()))?;
         ensure!(text.len() <= MAX_CONFIG_BYTES, "workload exceeds 64 KiB");
-        if is_yaml(path) {
-            return Self::from_yaml(&text, options);
-        }
-        let cfg: Self = toml::from_str(&text).map_err(|e: toml::de::Error| {
-            invalid_document(
-                "TOML",
-                e.span()
-                    .map(|s| 1 + text.bytes().take(s.start).filter(|&b| b == b'\n').count()),
-            )
-        })?;
+        let mut cfg = if is_yaml(path) {
+            Self::parse_yaml(&text)?
+        } else {
+            toml::from_str(&text).map_err(|e: toml::de::Error| {
+                invalid_document(
+                    "TOML",
+                    e.span()
+                        .map(|s| 1 + text.bytes().take(s.start).filter(|&b| b == b'\n').count()),
+                )
+            })?
+        };
+        cfg.target.pin_auth_endpoint();
+        ensure!(
+            !(cli_auth.is_set() && cfg.target.auth.is_some()),
+            "target.auth is already configured in the workload file; omit --bearer-env/--auth-origin or remove target.auth to avoid ambiguity"
+        );
+        let mut cfg = cfg.with_options(options)?;
+        cfg.apply_cli_auth(cli_auth)?;
+        Ok(cfg)
+    }
+
+    fn parse_yaml(text: &str) -> Result<Self> {
+        ensure!(text.len() <= MAX_CONFIG_BYTES, "workload exceeds 64 KiB");
+        serde_yaml_ng::from_str(text)
+            .map_err(|e| invalid_document("YAML", e.location().map(|loc| loc.line())))
+    }
+
+    #[cfg(test)]
+    pub fn from_yaml(text: &str, options: StartOptions) -> Result<Self> {
+        let mut cfg = Self::parse_yaml(text)?;
+        cfg.target.pin_auth_endpoint();
         cfg.with_options(options)
     }
 
-    pub fn from_yaml(text: &str, options: StartOptions) -> Result<Self> {
-        ensure!(text.len() <= MAX_CONFIG_BYTES, "workload exceeds 64 KiB");
-        let cfg: Self = serde_yaml_ng::from_str(text)
-            .map_err(|e| invalid_document("YAML", e.location().map(|loc| loc.line())))?;
-        cfg.with_options(options)
+    pub fn from_browser_yaml(text: &str) -> Result<Self> {
+        let mut cfg = Self::parse_yaml(text)?;
+        ensure!(
+            cfg.target.auth.is_none(),
+            "browser-uploaded workloads cannot configure target.auth; bind target credentials locally via CLI flags or a local workload file on the runner host"
+        );
+        cfg.target.pin_auth_endpoint();
+        cfg.with_options(StartOptions::default())
+    }
+
+    pub fn apply_cli_auth(&mut self, cli_auth: &crate::auth::AuthOptions) -> Result<()> {
+        if !cli_auth.is_set() {
+            return Ok(());
+        }
+        ensure!(
+            self.target.auth.is_none(),
+            "target.auth is already configured in the workload file; omit --bearer-env/--auth-origin or remove target.auth to avoid ambiguity"
+        );
+        self.target.auth = cli_auth.to_target_auth(self.target.endpoint_name().to_owned())?;
+        self.validate()
+    }
+
+    pub fn resolve_auth(&mut self) -> Result<()> {
+        self.target.resolved_auth = match &self.target.auth {
+            Some(auth) => Some(crate::auth::ResolvedAuth::resolve(auth)?),
+            None => None,
+        };
+        Ok(())
     }
 
     fn validate(&mut self) -> Result<()> {
@@ -589,6 +658,21 @@ impl Config {
                 "endpoint names must be public identifiers other than default"
             );
             validate_url(url)?;
+        }
+        if let Some(mut auth) = self.target.auth.take() {
+            let endpoint_name = self.target.endpoint_name().to_owned();
+            let selected_url = self.target.endpoint().clone();
+            let result = auth.validate_for(&endpoint_name, &selected_url, &self.target.endpoints);
+            self.target.auth = Some(auth);
+            result?;
+            if let Some(resolved) = &self.target.resolved_auth {
+                ensure!(
+                    resolved.header_for(&selected_url).is_some(),
+                    "resolved target credential does not match selected HTTPS origin"
+                );
+            }
+        } else {
+            self.target.resolved_auth = None;
         }
         let max_tasks = if self.run.mode == RunMode::Once {
             64

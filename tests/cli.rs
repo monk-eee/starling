@@ -27,10 +27,14 @@ use tempfile::{TempDir, tempdir};
 const BIN: &str = env!("CARGO_BIN_EXE_starling");
 const SAMPLE: &str = include_str!("../examples/local.toml");
 
+#[path = "cli/auth.rs"]
+mod auth;
 #[path = "cli/conformance.rs"]
 mod conformance;
 #[path = "cli/examples.rs"]
 mod examples;
+#[path = "cli/https.rs"]
+mod https;
 #[path = "cli/protocol.rs"]
 mod protocol;
 #[path = "cli/telemetry.rs"]

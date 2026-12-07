@@ -7,12 +7,14 @@ use std::{
 
 use bytesbuf::{BytesView, mem::GlobalPool};
 use fetch::{HttpClient, HttpResponse};
-use http::{StatusCode, header};
+use http::{HeaderValue, StatusCode, header};
 use http_body::Body as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use url::Url;
 
 use crate::{
+    auth::ResolvedAuth,
     config::{Method, Protocol, ProtocolVersion, Target, Task},
     metrics::Outcome,
     net::{
@@ -137,6 +139,7 @@ struct GetPromptResult {
 
 #[derive(Debug)]
 pub enum McpError {
+    Auth,
     Transport,
     Timeout,
     Protocol,
@@ -149,6 +152,7 @@ pub enum McpError {
 impl McpError {
     fn into_outcome(self) -> Outcome {
         match self {
+            Self::Auth => Outcome::Auth,
             Self::Transport => Outcome::Transport,
             Self::Timeout => Outcome::Timeout,
             Self::Protocol => Outcome::Protocol,
@@ -168,7 +172,10 @@ impl McpError {
 
 pub struct Session {
     client: HttpClient,
+    endpoint_url: Url,
     endpoint: String,
+    auth: Option<ResolvedAuth>,
+    auth_required: bool,
     version: ProtocolVersion,
     capabilities: ServerCapabilities,
     session_id: Option<String>,
@@ -184,8 +191,26 @@ impl Session {
         self.version.to_string()
     }
 
+    fn auth_header(&self) -> Result<Option<HeaderValue>, McpError> {
+        resolve_request_auth(&self.endpoint_url, self.auth.as_ref(), self.auth_required)
+    }
+
     pub async fn open(target: &Target, tasks: &[Task], timeout: Duration) -> Result<Self, Outcome> {
         let endpoint = target.endpoint();
+        let (auth, auth_required) = match (&target.auth, &target.resolved_auth) {
+            (None, None) => (None, false),
+            (Some(declared), Some(resolved)) => {
+                if endpoint.scheme() != "https"
+                    || endpoint.origin().ascii_serialization() != declared.origin
+                    || resolved.header_for(endpoint).is_none()
+                {
+                    return Err(Outcome::Auth);
+                }
+                (Some(resolved.clone()), true)
+            }
+            // Fail closed if auth was declared without resolution or vice versa; never fall back to anonymous.
+            _ => return Err(Outcome::Auth),
+        };
         let options = if endpoint.scheme() == "https" {
             let tls = https_client_config().map_err(|_| Outcome::Transport)?;
             ClientOptions::with_tls(tls, timeout, MAX_JSON_RESPONSE_BYTES)
@@ -194,45 +219,34 @@ impl Session {
             ClientOptions::plaintext(timeout, MAX_JSON_RESPONSE_BYTES)
         };
         let client = build_fetch_client(options);
+        let endpoint_url = endpoint.clone();
         let endpoint_str = endpoint.as_str().to_owned();
         let next_id = AtomicU64::new(1);
+        let peer = HandshakePeer {
+            client: &client,
+            endpoint_url: &endpoint_url,
+            endpoint: &endpoint_str,
+            auth: auth.as_ref(),
+            auth_required,
+            next_id: &next_id,
+        };
 
         let (version, capabilities, session_id) = match target.protocol {
-            Protocol::Exact(v) if v.revision.has_initialize() => initialize_handshake(
-                &client,
-                &endpoint_str,
-                &next_id,
-                v.revision,
-                target.protocol,
-                timeout,
-            )
-            .await
-            .map_err(McpError::into_init_outcome)?,
-            Protocol::Exact(v) => discover_handshake(
-                &client,
-                &endpoint_str,
-                &next_id,
-                v.revision,
-                target.protocol,
-            )
-            .await
-            .map_err(McpError::into_init_outcome)?,
-            Protocol::Auto => {
-                match discover_handshake(
-                    &client,
-                    &endpoint_str,
-                    &next_id,
-                    ProtocolVersion::V_2026_07_28,
-                    Protocol::Auto,
-                )
+            Protocol::Exact(v) if v.revision.has_initialize() => {
+                initialize_handshake(&peer, v.revision, target.protocol, timeout)
+                    .await
+                    .map_err(McpError::into_init_outcome)?
+            }
+            Protocol::Exact(v) => discover_handshake(&peer, v.revision, target.protocol)
                 .await
+                .map_err(McpError::into_init_outcome)?,
+            Protocol::Auto => {
+                match discover_handshake(&peer, ProtocolVersion::V_2026_07_28, Protocol::Auto).await
                 {
                     Ok(ok) => ok,
                     Err(McpError::MethodNotFound | McpError::ProtocolVersion) => {
                         initialize_handshake(
-                            &client,
-                            &endpoint_str,
-                            &next_id,
+                            &peer,
                             ProtocolVersion::V_2025_11_25,
                             Protocol::Auto,
                             timeout,
@@ -255,7 +269,10 @@ impl Session {
 
         Ok(Self {
             client,
+            endpoint_url,
             endpoint: endpoint_str,
+            auth,
+            auth_required,
             version,
             capabilities,
             session_id,
@@ -371,14 +388,18 @@ impl Session {
     }
 
     pub async fn close(self, timeout: Duration) -> Result<(), Outcome> {
-        let Some(sid) = self.session_id else {
+        let Some(sid) = self.session_id.as_deref() else {
             return Ok(());
         };
-        let req = self
+        let auth_header = self.auth_header().map_err(McpError::into_outcome)?;
+        let mut req = self
             .client
             .delete(self.endpoint.as_str())
-            .header("mcp-session-id", &sid)
+            .header("mcp-session-id", sid)
             .header("mcp-protocol-version", self.version.as_str());
+        if let Some(hdr) = auth_header {
+            req = req.header(header::AUTHORIZATION, hdr);
+        }
         match rt::timeout(timeout, req.fetch()).await {
             Ok(Ok(resp))
                 if resp.status().is_success()
@@ -387,6 +408,7 @@ impl Session {
             {
                 Ok(())
             }
+            Ok(Ok(resp)) if is_auth_denial(resp.status()) => Err(Outcome::Auth),
             Ok(_) => Err(Outcome::Transport),
             Err(_) => Err(Outcome::Timeout),
         }
@@ -415,9 +437,11 @@ impl Session {
                 "params": Value::Object(params),
             })
         };
+        let auth_header = self.auth_header()?;
         let (result, _) = post_json_rpc(
             &self.client,
             &self.endpoint,
+            auth_header,
             &payload,
             id,
             Some(self.version.as_str()),
@@ -426,6 +450,23 @@ impl Session {
         .await?;
         Ok(result)
     }
+}
+
+fn is_auth_denial(status: StatusCode) -> bool {
+    matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
+}
+
+fn resolve_request_auth(
+    endpoint_url: &Url,
+    auth: Option<&ResolvedAuth>,
+    auth_required: bool,
+) -> Result<Option<HeaderValue>, McpError> {
+    if !auth_required {
+        return Ok(None);
+    }
+    auth.and_then(|resolved| resolved.header_for(endpoint_url))
+        .map(Some)
+        .ok_or(McpError::Auth)
 }
 
 fn attach_protocol_meta(params: &mut Map<String, Value>, version: &str) {
@@ -451,14 +492,21 @@ fn check_input_required(value: &Value) -> Result<(), McpError> {
     Ok(())
 }
 
+struct HandshakePeer<'a> {
+    client: &'a HttpClient,
+    endpoint_url: &'a Url,
+    endpoint: &'a str,
+    auth: Option<&'a ResolvedAuth>,
+    auth_required: bool,
+    next_id: &'a AtomicU64,
+}
+
 async fn discover_handshake(
-    client: &HttpClient,
-    endpoint: &str,
-    next_id: &AtomicU64,
+    peer: &HandshakePeer<'_>,
     requested: ProtocolVersion,
     policy: Protocol,
 ) -> Result<(ProtocolVersion, ServerCapabilities, Option<String>), McpError> {
-    let id = next_id.fetch_add(1, Ordering::Relaxed);
+    let id = peer.next_id.fetch_add(1, Ordering::Relaxed);
     let mut params = Map::new();
     attach_protocol_meta(&mut params, requested.as_str());
     params.insert("capabilities".into(), json!({}));
@@ -472,9 +520,11 @@ async fn discover_handshake(
         "method": "server/discover",
         "params": Value::Object(params),
     });
+    let auth_header = resolve_request_auth(peer.endpoint_url, peer.auth, peer.auth_required)?;
     let (result, session_id) = post_json_rpc(
-        client,
-        endpoint,
+        peer.client,
+        peer.endpoint,
+        auth_header,
         &payload,
         id,
         Some(requested.as_str()),
@@ -493,14 +543,12 @@ async fn discover_handshake(
 }
 
 async fn initialize_handshake(
-    client: &HttpClient,
-    endpoint: &str,
-    next_id: &AtomicU64,
+    peer: &HandshakePeer<'_>,
     requested: ProtocolVersion,
     policy: Protocol,
     timeout: Duration,
 ) -> Result<(ProtocolVersion, ServerCapabilities, Option<String>), McpError> {
-    let id = next_id.fetch_add(1, Ordering::Relaxed);
+    let id = peer.next_id.fetch_add(1, Ordering::Relaxed);
     let payload = json!({
         "jsonrpc": "2.0",
         "id": id,
@@ -514,7 +562,17 @@ async fn initialize_handshake(
             }
         }
     });
-    let (result, session_id) = post_json_rpc(client, endpoint, &payload, id, None, None).await?;
+    let auth_header = resolve_request_auth(peer.endpoint_url, peer.auth, peer.auth_required)?;
+    let (result, session_id) = post_json_rpc(
+        peer.client,
+        peer.endpoint,
+        auth_header,
+        &payload,
+        id,
+        None,
+        None,
+    )
+    .await?;
     let init: InitializeResult = serde_json::from_value(result).map_err(|_| McpError::Protocol)?;
     if !policy.accepts(&init.protocol_version) {
         return Err(McpError::ProtocolVersion);
@@ -528,12 +586,16 @@ async fn initialize_handshake(
         "method": "notifications/initialized"
     }))
     .map_err(|_| McpError::Protocol)?;
-    let mut req = client
-        .post(endpoint)
+    let mut req = peer
+        .client
+        .post(peer.endpoint)
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::ACCEPT, "application/json, text/event-stream")
         .header("mcp-protocol-version", negotiated.as_str())
         .bytes(BytesView::copied_from_slice(&notif, &GlobalPool::new()));
+    if let Some(hdr) = resolve_request_auth(peer.endpoint_url, peer.auth, peer.auth_required)? {
+        req = req.header(header::AUTHORIZATION, hdr);
+    }
     if let Some(sid) = session_id.as_deref() {
         req = req.header("mcp-session-id", sid);
     }
@@ -541,6 +603,9 @@ async fn initialize_handshake(
         .await
         .map_err(|_| McpError::Timeout)?
         .map_err(classify_fetch_error)?;
+    if is_auth_denial(resp.status()) {
+        return Err(McpError::Auth);
+    }
     if !resp.status().is_success() {
         return Err(McpError::Transport);
     }
@@ -557,6 +622,7 @@ fn resolve_registered_version(version: &str) -> Option<ProtocolVersion> {
 async fn post_json_rpc(
     client: &HttpClient,
     endpoint: &str,
+    auth_header: Option<HeaderValue>,
     payload: &Value,
     expected_id: u64,
     protocol_header: Option<&str>,
@@ -568,6 +634,9 @@ async fn post_json_rpc(
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::ACCEPT, "application/json, text/event-stream")
         .bytes(BytesView::copied_from_slice(&encoded, &GlobalPool::new()));
+    if let Some(hdr) = auth_header {
+        req = req.header(header::AUTHORIZATION, hdr);
+    }
     if let Some(ver) = protocol_header {
         req = req.header("mcp-protocol-version", ver);
     }
@@ -575,6 +644,9 @@ async fn post_json_rpc(
         req = req.header("mcp-session-id", sid);
     }
     let resp = req.fetch().await.map_err(classify_fetch_error)?;
+    if is_auth_denial(resp.status()) {
+        return Err(McpError::Auth);
+    }
     if !resp.status().is_success() {
         return Err(McpError::Transport);
     }

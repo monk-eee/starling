@@ -84,6 +84,8 @@ pub struct Check {
     /// New directory for the machine-readable conformance report.
     #[arg(long)]
     report: Option<PathBuf>,
+    #[command(flatten)]
+    auth: crate::auth::AuthOptions,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -375,7 +377,7 @@ fn map_catalog_error(error: McpError) -> Evidence {
         McpError::MethodNotFound => Evidence::MethodMissing,
         McpError::RpcError => Evidence::RpcError,
         McpError::Timeout => Evidence::Timeout,
-        McpError::Transport => Evidence::TransportError,
+        McpError::Auth | McpError::Transport => Evidence::TransportError,
     }
 }
 
@@ -478,25 +480,33 @@ impl Check {
             endpoint: self.endpoint,
             ..Default::default()
         };
-        let (cfg, listener) = if self.demo {
+        ensure!(
+            !(self.demo && self.auth.is_set()),
+            "--bearer-env and --auth-origin cannot be used with --demo"
+        );
+        let (mut cfg, listener) = if self.demo {
             let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
             (
                 Config::demo(listener.local_addr()?, options)?,
                 Some(listener),
             )
         } else if let Some(url) = self.url {
-            (Config::check_target(url)?, None)
+            let mut cfg = Config::check_target(url)?;
+            cfg.apply_cli_auth(&self.auth)?;
+            (cfg, None)
         } else {
             (
-                Config::read(
+                Config::read_with_auth(
                     self.config
                         .as_deref()
                         .unwrap_or(std::path::Path::new(DEFAULT_PATH)),
                     options,
+                    &self.auth,
                 )?,
                 None,
             )
         };
+        cfg.resolve_auth()?;
         let revisions = self.selection.for_config(&cfg)?;
         let dir = report::reserve(self.report)?;
         let probe = inspect(&cfg, &revisions, bird);

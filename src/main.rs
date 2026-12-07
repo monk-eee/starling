@@ -1,5 +1,6 @@
 mod acceptance;
 mod assertions;
+mod auth;
 mod bird;
 mod check_fleet;
 mod config;
@@ -77,6 +78,8 @@ enum Command {
         config: PathBuf,
         #[command(flatten)]
         options: StartOptions,
+        #[command(flatten)]
+        auth: auth::AuthOptions,
     },
     /// Run a workload and persist a new report bundle.
     Run {
@@ -85,6 +88,8 @@ enum Command {
         config: PathBuf,
         #[command(flatten)]
         options: StartOptions,
+        #[command(flatten)]
+        auth: auth::AuthOptions,
         #[command(flatten)]
         output: RunOutput,
     },
@@ -123,8 +128,12 @@ fn main() -> Result<()> {
             );
             Ok(())
         }
-        Command::Validate { config, options } => {
-            let cfg = Config::read(&config, options)?;
+        Command::Validate {
+            config,
+            options,
+            auth,
+        } => {
+            let cfg = Config::read_with_auth(&config, options, &auth)?;
             println!(
                 "Valid: {} users, {} workload threads, {} {} requests; duration {}, wait {}, timeout {}; endpoint {} ({}); requested MCP {}",
                 cfg.load.users,
@@ -138,6 +147,12 @@ fn main() -> Result<()> {
                 cfg.target.endpoint().origin().ascii_serialization(),
                 cfg.target.protocol.as_str(),
             );
+            if let Some(target_auth) = cfg.target.auth {
+                println!(
+                    "Target auth: bearer env {} bound to {}",
+                    target_auth.bearer_env, target_auth.origin
+                );
+            }
             if let Some(criteria) = cfg.acceptance {
                 println!(
                     "Performance assertions: {}",
@@ -266,11 +281,14 @@ async fn execute(scheduler: Scheduler, command: Command, telemetry: Arc<Telemetr
         Command::Run {
             config,
             options,
+            auth,
             output,
         } => {
+            let mut cfg = Config::read_with_auth(&config, options, &auth)?;
+            cfg.resolve_auth()?;
             run_workload(
                 scheduler,
-                Run::new(Config::read(&config, options)?, telemetry),
+                Run::new(cfg, telemetry),
                 output,
                 None,
                 0,

@@ -162,8 +162,11 @@ per bird: two birds each running `load.users: 2` create four sessions, not two.
 Prefer to create the YAML from the CLI? `starling init questions.yaml`
 creates a **new** file targeting `127.0.0.1:8081/mcp`. Either start
 `starling fixture` in another terminal or change `target.url` to the actual
-MCP target before running. **Load YAML** in the browser configures the
-controller's next local run; it does not send the file to birds.
+MCP target before running. For an authenticated HTTPS target, configure
+`target.auth` (`bearer_env` and exact HTTPS `origin`) in the local file on the
+runner/bird host, or pass `--bearer-env VAR --auth-origin https://host[:port]`.
+**Load YAML** in the browser configures the controller's next local run and
+rejects `target.auth`; it does not send the file to birds.
 
 ## Check a server once or as a fleet
 
@@ -182,8 +185,10 @@ this host; each checks all four revisions and submits Protobuf evidence over
 loopback HTTP.
 To check your own hosted service without a file, set `MCP_URL` to its full
 endpoint (for example `https://mcp.example.test/mcp`) and run
-`starling check --url "$MCP_URL"`. The certificate must be trusted on the
-machine running Starling. Local HTTP works too. To use a workload, run
+`starling check --url "$MCP_URL"`. For an authenticated HTTPS target, add
+`--bearer-env MY_MCP_TOKEN --auth-origin https://mcp.example.test` with the
+token exported in that environment variable on the machine running Starling.
+The certificate must be trusted on the machine running Starling. Local HTTP works too. To use a workload, run
 `starling check --config questions.yaml`. Set a matrix in
 that YAML or pass `--protocol 2025-11-25,2026-07-28`. With neither specified,
 `check` uses `target.protocol`; `auto` checks one negotiated revision, not every revision.

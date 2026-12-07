@@ -154,3 +154,103 @@ fn selection_is_seeded_and_respects_weights() {
     assert_eq!(draws, sequence());
     assert!((680..820).contains(&draws.iter().filter(|&&s| s == "echo").count()));
 }
+
+#[test]
+fn target_auth_rejects_literal_secrets_plaintext_origin_mismatch_and_endpoint_reuse() {
+    let base_https =
+        STARTER_YAML.replace("http://127.0.0.1:8081/mcp", "https://a.example:8443/mcp");
+    let valid_yaml = format!(
+        "{base_https}\n"
+    )
+    .replace(
+        "protocol: \"2025-11-25\"",
+        "protocol: \"2025-11-25\"\n  endpoints:\n    same_origin: https://a.example:8443/v2/mcp\n    other_origin: https://b.example:8443/mcp\n  auth:\n    bearer_env: MY_MCP_TOKEN\n    origin: https://a.example:8443",
+    );
+
+    let cfg = Config::from_yaml(&valid_yaml, StartOptions::default()).unwrap();
+    let auth = cfg.target.auth.as_ref().unwrap();
+    assert_eq!(auth.bearer_env, "MY_MCP_TOKEN");
+    assert_eq!(auth.origin, "https://a.example:8443");
+    assert_eq!(auth.endpoint.as_deref(), Some("default"));
+
+    // Switching to another origin or another named endpoint on the same origin fails closed.
+    for ep in ["other_origin", "same_origin"] {
+        assert!(
+            Config::from_yaml(
+                &valid_yaml,
+                StartOptions {
+                    endpoint: Some(ep.into()),
+                    ..Default::default()
+                },
+            )
+            .is_err(),
+            "endpoint switch to {ep} should fail closed"
+        );
+    }
+
+    // Browser uploads must reject target.auth even when syntactically valid.
+    let browser_err = Config::from_browser_yaml(&valid_yaml)
+        .err()
+        .expect("browser upload with target.auth must fail")
+        .to_string();
+    assert!(browser_err.contains("browser-uploaded"), "{browser_err}");
+    assert!(Config::from_browser_yaml(STARTER_YAML).is_ok());
+
+    // Literal token or arbitrary headers fields are rejected without leaking the secret value.
+    for bad_snippet in [
+        "token: LITERAL_SECRET_VALUE",
+        "headers:\n    Authorization: Bearer LITERAL_SECRET_VALUE",
+        "auth:\n    token: LITERAL_SECRET_VALUE",
+        "auth:\n    bearer_env: MY_MCP_TOKEN\n    origin: http://127.0.0.1:8081",
+        "auth:\n    bearer_env: MY_MCP_TOKEN\n    origin: https://wrong.example:8443",
+        "auth:\n    bearer_env: STARLING_FLOCK_KEY\n    origin: https://a.example:8443",
+        "auth:\n    bearer_env: OTEL_EXPORTER_OTLP_HEADERS\n    origin: https://a.example:8443",
+        "auth:\n    bearer_env: MY_MCP_TOKEN\n    origin: https://a.example:8443\n    endpoint: nonexistent",
+    ] {
+        let yaml = base_https.replace(
+            "protocol: \"2025-11-25\"",
+            &format!("protocol: \"2025-11-25\"\n  {bad_snippet}"),
+        );
+        let err = Config::from_yaml(&yaml, StartOptions::default())
+            .err()
+            .unwrap_or_else(|| panic!("expected rejection for {bad_snippet}"))
+            .to_string();
+        assert!(!err.contains("LITERAL_SECRET_VALUE"), "{err}");
+    }
+
+    // Plaintext target URL with HTTPS auth origin fails closed.
+    let plain_with_auth = STARTER_YAML.replace(
+        "protocol: \"2025-11-25\"",
+        "protocol: \"2025-11-25\"\n  auth:\n    bearer_env: MY_MCP_TOKEN\n    origin: https://a.example:8443",
+    );
+    assert!(Config::from_yaml(&plain_with_auth, StartOptions::default()).is_err());
+
+    // CLI auth on anonymous YAML works when origin matches, and conflicts when YAML already has target.auth.
+    let mut anon = Config::from_yaml(&base_https, StartOptions::default()).unwrap();
+    let cli_auth = crate::auth::AuthOptions {
+        bearer_env: Some("CLI_TOKEN".into()),
+        auth_origin: Some("https://a.example:8443".into()),
+    };
+    anon.apply_cli_auth(&cli_auth).unwrap();
+    assert_eq!(anon.target.auth.as_ref().unwrap().bearer_env, "CLI_TOKEN");
+
+    let mut with_yaml_auth = cfg;
+    assert!(with_yaml_auth.apply_cli_auth(&cli_auth).is_err());
+}
+
+#[arty::test]
+async fn session_open_fails_closed_when_auth_is_unresolved_or_origin_mismatched() {
+    let base_https = STARTER_YAML
+        .replace("http://127.0.0.1:8081/mcp", "https://127.0.0.1:1/mcp")
+        .replace(
+            "protocol: \"2025-11-25\"",
+            "protocol: \"2025-11-25\"\n  auth:\n    bearer_env: UNSET_TEST_VAR\n    origin: https://127.0.0.1:1",
+        );
+    let cfg = Config::from_yaml(&base_https, StartOptions::default()).unwrap();
+    // auth is declared, resolved_auth is None -> Session::open must fail closed with Outcome::Auth.
+    let err = crate::mcp::Session::open(&cfg.target, &cfg.tasks, Duration::from_secs(1))
+        .await
+        .err()
+        .expect("unresolved auth must fail closed");
+    assert_eq!(err, crate::metrics::Outcome::Auth);
+}

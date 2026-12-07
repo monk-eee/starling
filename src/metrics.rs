@@ -6,6 +6,7 @@ use serde::{Serialize, Serializer};
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Outcome {
     Success,
+    Auth,
     Transport,
     Protocol,
     ProtocolVersion,
@@ -23,6 +24,7 @@ impl Outcome {
     pub fn label(self) -> &'static str {
         match self {
             Self::Success => "success",
+            Self::Auth => "auth",
             Self::Transport => "transport",
             Self::Protocol => "protocol",
             Self::ProtocolVersion => "protocol_version",

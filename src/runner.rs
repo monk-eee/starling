@@ -497,7 +497,7 @@ impl Run {
                 .await
             {
                 None => break,
-                Some(Err(e @ (Outcome::Transport | Outcome::Timeout))) => {
+                Some(Err(e @ (Outcome::Auth | Outcome::Transport | Outcome::Timeout))) => {
                     self.halt(false, Some(format!("{} failed: {}", key, e.label())));
                     break;
                 }
