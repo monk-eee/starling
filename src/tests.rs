@@ -162,6 +162,25 @@ async fn dashboard_checks_do_not_dispatch_work_or_replace_the_active_report(
             c.post("workload", "run: [").await?.status(),
             StatusCode::UNPROCESSABLE_ENTITY
         );
+        let auth_upload = template
+            .replace("http://127.0.0.1:", "https://127.0.0.1:")
+            .replace(
+                "protocol: \"2025-11-25\"",
+                "protocol: \"2025-11-25\"\n  auth:\n    bearer_env: MY_SECRET_TOKEN\n    origin: https://127.0.0.1:8443",
+            );
+        assert_eq!(
+            c.post("workload", &auth_upload).await?.status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(
+            c.post(
+                "start",
+                r#"{"bearer_env":"MY_SECRET_TOKEN","auth_origin":"https://127.0.0.1:8443"}"#,
+            )
+            .await?
+            .status(),
+            StatusCode::BAD_REQUEST
+        );
         assert_eq!(c.snapshot().await?["run"]["name"], "Starling demo");
         let yaml = serde_yaml_ng::to_string(&cfg)?;
         let receipt = json_body(c.post("workload", &yaml).await?).await?;

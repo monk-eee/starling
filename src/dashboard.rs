@@ -227,7 +227,7 @@ async fn route_request(state: DashboardState, req: HttpReq) -> HttpResp {
         }
         (Method::POST, "/api/v1/runs/local/next") => prepare_run(&state.controller, None),
         (Method::POST, "/api/v1/runs/local/workload") => match std::str::from_utf8(&req.body) {
-            Ok(body) => match Config::from_yaml(body, StartOptions::default()) {
+            Ok(body) => match Config::from_browser_yaml(body) {
                 Ok(cfg) => prepare_run(&state.controller, Some(cfg)),
                 Err(e) => HttpResp::text(StatusCode::UNPROCESSABLE_ENTITY, e.to_string()),
             },
