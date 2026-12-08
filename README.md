@@ -402,6 +402,9 @@ It runs the official suite first, then checks your workload under load.
 With `monk-eee/starling@v0.8.0` and `version: '0.8.0'`, pass the official
 results directory to `upstream-conformance` (CLI: `--upstream-conformance`)
 to include the verdict alongside workload assertions and baseline comparisons.
+Pin the exact release (`@v0.8.0`) for reproducible builds, or use the floating
+`@v0` tag to follow each stable `v0.x.y` release automatically; see
+[pinning the Action version](docs/GITHUB-ACTION.md#5-pinning-the-action-version).
 
 Use `--all-protocols` only if the service must support every listed revision;
 otherwise choose just the expected ones. Publish `conformance/conformance.json`

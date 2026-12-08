@@ -2,7 +2,8 @@ name: Release (crates.io + Homebrew)
 
 on:
   push:
-    tags: ['v*']
+    # Full SemVer tags only; floating major tags such as v0 never trigger a release.
+    tags: ['v*.*.*']
 
 concurrency:
   group: release-${{ github.ref }}
@@ -314,3 +315,55 @@ jobs:
           ' "$formula" "$version" "$existing_sha" \
             | gh api --method PUT "repos/monk-eee/homebrew-tap/contents/Formula/starling.rb" --input - >/dev/null
           echo "Updated monk-eee/homebrew-tap Formula/starling.rb for ${version}."
+      - name: Move floating major tag to this release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if ! echo "$RELEASE_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "Refusing to move a major tag for non-SemVer release tag '${RELEASE_TAG}'." >&2
+            exit 1
+          fi
+          version="${RELEASE_TAG#v}"
+          major_tag="v${version%%.*}"
+          if ! echo "$major_tag" | grep -Eq '^v[0-9]+$'; then
+            echo "Computed malformed major tag '${major_tag}' from ${RELEASE_TAG}." >&2
+            exit 1
+          fi
+
+          commit_sha="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${RELEASE_TAG}" --jq .sha)"
+          if [ "$commit_sha" != "$GITHUB_SHA" ]; then
+            echo "${RELEASE_TAG} now resolves to ${commit_sha}, not the released commit ${GITHUB_SHA}; not moving ${major_tag}." >&2
+            exit 1
+          fi
+
+          refs="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/${major_tag}" --jq '.[].ref')"
+          # Only the newest stable vMAJOR.x.y may move the alias, so re-running an
+          # older release (or a late hotfix) never moves it backwards.
+          newest="$(printf '%s\n' "$refs" | python3 -c '
+          import re, sys
+          major = sys.argv[1]
+          pattern = re.compile(r"^refs/tags/v(" + major + r")\.([0-9]+)\.([0-9]+)$")
+          versions = [tuple(int(part) for part in match.groups())
+                      for match in (pattern.match(line.strip()) for line in sys.stdin) if match]
+          print("v%d.%d.%d" % max(versions) if versions else "")
+          ' "${major_tag#v}")"
+          if [ "$newest" != "$RELEASE_TAG" ]; then
+            echo "${RELEASE_TAG} is not the newest ${major_tag}.x.y release (newest: ${newest:-none}); leaving ${major_tag} unchanged."
+            exit 0
+          fi
+
+          if printf '%s\n' "$refs" | grep -Fxq "refs/tags/${major_tag}"; then
+            gh api --method PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/${major_tag}" \
+              -f sha="$GITHUB_SHA" -F force=true >/dev/null
+          else
+            gh api --method POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+              -f ref="refs/tags/${major_tag}" -f sha="$GITHUB_SHA" >/dev/null
+          fi
+          actual="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${major_tag}" --jq .object.sha)"
+          if [ "$actual" != "$GITHUB_SHA" ]; then
+            echo "${major_tag} points to ${actual}, expected ${GITHUB_SHA}." >&2
+            exit 1
+          fi
+          echo "Moved ${major_tag} to ${GITHUB_SHA} (${RELEASE_TAG})."
