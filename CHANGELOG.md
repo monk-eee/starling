@@ -6,6 +6,27 @@ versions are available from [GitHub Releases](https://github.com/monk-eee/starli
 
 ## Unreleased
 
+## 0.8.0 - 2026-12-08
+
+### Added
+
+- Attach official MCP server conformance results to a workload report with
+  `starling run --upstream-conformance <PATH>`. Pass the suite's output
+  directory or a single `checks.json`. Starling rejects missing or malformed
+  results before sending requests. It writes `upstream-conformance.json`,
+  includes the verdict in the JSON summary and JUnit report, and shows the
+  checks in the offline HTML report's Upstream MCP Conformance panel. With
+  `--assert`, a failed upstream check fails the run after the report is saved.
+- The GitHub Action accepts the same results through `upstream-conformance`.
+  Its Job Summary shows the verdict, counts and a bounded list of failing check
+  IDs without raw diagnostics. Copy the [two-stage CI workflow](examples/workflows/mcp-qualification.yml)
+  to run the official suite first, then check workload assertions and baseline
+  regressions against the same server.
+
+### Changed
+
+- The GitHub Action installs Starling `0.8.0` by default.
+
 ## 0.7.0 - 2026-12-08
 
 ### Added

@@ -1,1 +1,0 @@
-The GitHub Action can pass official MCP server results to a workload run with `upstream-conformance` and show the upstream verdict, counts and bounded failing check identifiers in the Job Summary. A [two-stage workflow](../examples/workflows/mcp-qualification.yml) pairs the official suite with Starling's workload and baseline gates.

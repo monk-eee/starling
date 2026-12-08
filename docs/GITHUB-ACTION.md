@@ -25,9 +25,9 @@ Install `starling` onto `PATH` and invoke it directly in subsequent workflow ste
 steps:
   - uses: actions/checkout@v4
   - id: starling
-    uses: monk-eee/starling@v0.7.0
+    uses: monk-eee/starling@v0.8.0
     with:
-      version: '0.7.0'
+      version: '0.8.0'
       command: setup
   - run: |
       starling --version
@@ -42,9 +42,9 @@ Check a running Streamable HTTP MCP server across every supported protocol revis
 steps:
   - uses: actions/checkout@v4
   - id: conformance
-    uses: monk-eee/starling@v0.7.0
+    uses: monk-eee/starling@v0.8.0
     with:
-      version: '0.7.0'
+      version: '0.8.0'
       command: check
       url: 'http://127.0.0.1:8081/mcp'
       all-protocols: 'true'
@@ -60,9 +60,9 @@ Run a workload with an `assert:` mapping in headless mode (see the [performance 
 steps:
   - uses: actions/checkout@v4
   - id: perf
-    uses: monk-eee/starling@v0.7.0
+    uses: monk-eee/starling@v0.8.0
     with:
-      version: '0.7.0'
+      version: '0.8.0'
       command: run
       config: starling.yaml
       assert: 'true'
@@ -89,9 +89,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: monk-eee/starling@v0.7.0
+      - uses: monk-eee/starling@v0.8.0
         with:
-          version: '0.7.0'
+          version: '0.8.0'
           command: run
           config: starling.yaml
           assert: 'true'
@@ -115,7 +115,7 @@ Use `if: always()` with `steps.<id>.outputs.report-path` so generated HTML, JSON
 
 ### 5. Pinning the Action version
 
-For reproducible CI, pin the Action to an immutable release tag (such as `monk-eee/starling@v0.7.0`) or a full 40-character commit SHA (`monk-eee/starling@<commit-sha>`). Keep `version` pinned to an explicit release (e.g. `'0.7.0'`) unless you intentionally want `version: 'latest'` to resolve the newest GitHub Release at runtime.
+For reproducible CI, pin the Action to an immutable release tag (such as `monk-eee/starling@v0.8.0`) or a full 40-character commit SHA (`monk-eee/starling@<commit-sha>`). Keep `version` pinned to an explicit release (e.g. `'0.8.0'`) unless you intentionally want `version: 'latest'` to resolve the newest GitHub Release at runtime.
 
 ## Two-stage CI workflow
 
@@ -123,9 +123,9 @@ The [official MCP Conformance Test Framework](https://github.com/modelcontextpro
 checks upstream spec compliance. Only after that passes, use Starling to check
 that *your workload* still returns correct results and meets its thresholds at
 the configured concurrency. `starling check` is a bounded protocol smoke test,
-not a substitute for stage 1 (see [proposed ADR-0010](adr.d/0010-product-boundary-and-contracts.md)).
+not a substitute for stage 1 (see [ADR-0010](adr.d/0010-product-boundary-and-contracts.md)).
 
-For `v0.7.0`, add these steps to the same Linux job after checkout, `npm ci` (with the
+Add these steps to the same Linux job after checkout, `npm ci` (with the
 conformance package pinned in your dev dependencies), and starting your test
 server. Point `starling.yaml` at that same ready server; configure concurrent
 users, per-case assertions, and a nonempty `assert:` mapping using the
@@ -133,14 +133,15 @@ criteria above or a subset of them.
 
 ```yaml
 - name: 'Stage 1: upstream MCP server conformance'
-  run: npx --no-install @modelcontextprotocol/conformance server --url http://127.0.0.1:8081/mcp
+  run: npx --no-install @modelcontextprotocol/conformance server --url http://127.0.0.1:8081/mcp -o conformance-results
 - name: 'Stage 2: workload correctness and performance under load'
   id: perf
-  uses: monk-eee/starling@v0.7.0
+  uses: monk-eee/starling@v0.8.0
   with:
     command: run
-    version: '0.7.0'
+    version: '0.8.0'
     config: starling.yaml
+    upstream-conformance: conformance-results
     assert: 'true'
     format: 'html,json,junit'
 ```
@@ -149,7 +150,7 @@ Keep the default success condition on stage 2 so a failed compliance test
 stops the pipeline before load starts. Use `if: always()` only on the report
 upload as shown above.
 
-For a unified report, use the [two-stage qualification workflow](../examples/workflows/mcp-qualification.yml).
+For a complete example with a baseline, copy the [two-stage qualification workflow](../examples/workflows/mcp-qualification.yml).
 Stage 1 saves official server results with `-o conformance-results`. Stage 2
 passes that directory to Starling alongside the baseline and uploads only the
 Starling HTML/JSON/JUnit report, not raw upstream evidence. With JSON enabled,
@@ -157,16 +158,14 @@ the Job Summary shows the upstream verdict, scenario totals, check counts and
 wire schema failures. For failed checks it lists up to five failing scenario
 identifiers with up to five check IDs each; free-form diagnostics are omitted.
 
-`upstream-conformance` and the CLI flag `--upstream-conformance` target the
-next release (`v0.8.0+`) from `main`. The recipe needs both the new Action
-**and** the new binary: pin `uses` and `version` after release. `v0.7.0`
-supports `assert` and `baseline` but cannot import upstream results.
+Importing upstream results requires both the Action input `upstream-conformance`
+and the CLI flag `--upstream-conformance`, available from `v0.8.0`.
 
 ## Inputs
 
 | Input | Default | Description |
 | --- | --- | --- |
-| `version` | `'0.7.0'` | Release version to install (`0.7.0`, `v0.7.0`, or `latest`). |
+| `version` | `'0.8.0'` | Release version to install (`0.8.0`, `v0.8.0`, or `latest`). |
 | `command` | `'setup'` | Action mode: `setup`, `check`, or `run`. Any other value is rejected. |
 | `url` | `''` | Target MCP HTTP/HTTPS URL (`command: check` only). |
 | `config` | `''` | Path to a workload YAML/TOML file (`command: check` or `run`). |
@@ -187,7 +186,7 @@ supports `assert` and `baseline` but cannot import upstream results.
 
 | Output | Description |
 | --- | --- |
-| `version` | Installed Starling release version without a leading `v` (for example `0.7.0`). |
+| `version` | Installed Starling release version without a leading `v` (for example `0.8.0`). |
 | `binary-path` | Full path to the installed `starling` executable (`$RUNNER_TEMP/starling-bin/starling`). |
 | `report-path` | Output report directory path (empty when `command: setup`). |
 
@@ -202,9 +201,9 @@ supports `assert` and `baseline` but cannot import upstream results.
 
 ## Maintainer guide: publishing to GitHub Marketplace
 
-Once this Action is merged to `main` and tagged in a release (for example `v0.7.0` — see [CHANGELOG.md](../CHANGELOG.md) and [QUICKSTART.md](../QUICKSTART.md)):
+Once this Action is merged to `main` and tagged in a release (for example `v0.8.0` — see [CHANGELOG.md](../CHANGELOG.md) and [QUICKSTART.md](../QUICKSTART.md)):
 
-1. Open **Releases** on `monk-eee/starling` and edit (or draft) the GitHub Release for the new tag (e.g. `v0.7.0`).
+1. Open **Releases** on `monk-eee/starling` and edit (or draft) the GitHub Release for the new tag (e.g. `v0.8.0`).
 2. Check **"Publish this Action to the GitHub Marketplace"** in the release form. GitHub validates root [action.yml](../action.yml) (`name`, `description`, `branding`, `inputs`, `outputs`, `runs`).
 3. Choose the Marketplace categories (recommended: primary **Testing**, secondary **Continuous integration**).
 4. Confirm the release assets (`starling-<version>-<target>.tar.gz` and `SHA256SUMS.txt`) are attached by the Release workflow, then click **Publish release**.
