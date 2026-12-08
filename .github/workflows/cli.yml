@@ -3,7 +3,7 @@ name: CLI
 on:
   push:
     branches: [main]
-    tags: ['v*']
+    tags: ['v*.*.*']
   pull_request:
   workflow_dispatch:
 
@@ -185,26 +185,26 @@ jobs:
           python-version: '3.12'
       - name: Run GitHub Action unit tests
         run: python3 -B tests/test_github_action.py
-      - name: Exercise setup mode against v0.7.0 release binary
+      - name: Exercise setup mode against v0.8.0 release binary
         id: setup
         uses: ./
         with:
-          version: '0.7.0'
+          version: '0.8.0'
           command: setup
       - name: Verify starling is on PATH
         env:
           EXPECTED_VERSION: ${{ steps.setup.outputs.version }}
           EXPECTED_BINARY: ${{ steps.setup.outputs.binary-path }}
         run: |
-          test "$EXPECTED_VERSION" = "0.7.0"
+          test "$EXPECTED_VERSION" = "0.8.0"
           test -x "$EXPECTED_BINARY"
           test "$(command -v starling)" = "$EXPECTED_BINARY"
-          test "$(starling --version)" = "starling 0.7.0"
+          test "$(starling --version)" = "starling 0.8.0"
       - name: Exercise check mode (demo, all protocols)
         id: check
         uses: ./
         with:
-          version: '0.7.0'
+          version: '0.8.0'
           command: check
           demo: 'true'
           all-protocols: 'true'
@@ -224,7 +224,7 @@ jobs:
         id: run
         uses: ./
         with:
-          version: '0.7.0'
+          version: '0.8.0'
           command: run
           demo: 'true'
           duration: '1s'
@@ -268,24 +268,37 @@ jobs:
             "operations": {"tools/call/echo": {"count": 20, "failed": 0}}
           }
           JSON
-      - name: Exercise run mode with assertions and a baseline
+      - name: Write synthetic upstream conformance checks
+        run: |
+          scenario="$RUNNER_TEMP/action-upstream/server-initialize-2026-12-08T00-00-00Z"
+          mkdir -p "$scenario"
+          cat >"$scenario/checks.json" <<'JSON'
+          [
+            {"id": "initialize-response", "status": "SUCCESS"},
+            {"id": "wire-schema-valid", "status": "SUCCESS", "errorMessage": "DO_NOT_LEAK_UPSTREAM_PAYLOAD"}
+          ]
+          JSON
+      - name: Exercise run mode with assertions, a baseline and upstream conformance
         id: gate
         uses: ./
         with:
-          version: '0.7.0'
+          version: '0.8.0'
           command: run
           config: examples/performance-gate.yaml
           duration: '2s'
           assert: 'true'
           baseline: ${{ runner.temp }}/action-baseline/summary.json
-      - name: Verify the performance and regression reports
+          upstream-conformance: ${{ runner.temp }}/action-upstream
+      - name: Verify the performance, regression and upstream conformance reports
         env:
           REPORT_DIR: ${{ steps.gate.outputs.report-path }}
         run: |
-          for file in summary.json comparison.json junit.xml index.html; do
+          for file in summary.json comparison.json upstream-conformance.json junit.xml index.html; do
             test -s "$REPORT_DIR/$file"
+            jq -Rse 'contains("DO_NOT_LEAK_UPSTREAM_PAYLOAD") | not' "$REPORT_DIR/$file"
           done
           jq -e '.acceptance.status == "passed"' "$REPORT_DIR/summary.json"
+          jq -e '.upstream_conformance | .verdict == "pass" and .scenarios_passed == 1 and .passed == 2' "$REPORT_DIR/summary.json"
           jq -e '.regression.status == "passed"' "$REPORT_DIR/comparison.json"
       - name: Stop the loopback fixture
         if: always() && steps.fixture.outputs.pid != ''
