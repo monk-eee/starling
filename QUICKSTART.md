@@ -219,6 +219,13 @@ pass. The collector does not send workloads or commands.
 
 ## Reports and shutdown
 
+In CI, the [two-stage qualification workflow](examples/workflows/mcp-qualification.yml)
+checks official MCP conformance before running a workload against the same
+server. Use `assert` and `baseline` with `v0.7.0`. To include the official
+results in the workload report, use the `upstream-conformance` Action input
+(`starling run --upstream-conformance`), targeting the next release from
+`main` (`v0.8.0+`).
+
 For deployment verification, run the [separate conformance and workload
 acceptance gates](README.md#use-conformance-and-performance-as-deployment-gates).
 The workload command saves its report even when a performance threshold fails.
