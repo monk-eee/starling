@@ -185,26 +185,26 @@ jobs:
           python-version: '3.12'
       - name: Run GitHub Action unit tests
         run: python3 -B tests/test_github_action.py
-      - name: Exercise setup mode against v0.6.0 release binary
+      - name: Exercise setup mode against v0.7.0 release binary
         id: setup
         uses: ./
         with:
-          version: '0.6.0'
+          version: '0.7.0'
           command: setup
       - name: Verify starling is on PATH
         env:
           EXPECTED_VERSION: ${{ steps.setup.outputs.version }}
           EXPECTED_BINARY: ${{ steps.setup.outputs.binary-path }}
         run: |
-          test "$EXPECTED_VERSION" = "0.6.0"
+          test "$EXPECTED_VERSION" = "0.7.0"
           test -x "$EXPECTED_BINARY"
           test "$(command -v starling)" = "$EXPECTED_BINARY"
-          test "$(starling --version)" = "starling 0.6.0"
+          test "$(starling --version)" = "starling 0.7.0"
       - name: Exercise check mode (demo, all protocols)
         id: check
         uses: ./
         with:
-          version: '0.6.0'
+          version: '0.7.0'
           command: check
           demo: 'true'
           all-protocols: 'true'
@@ -224,7 +224,7 @@ jobs:
         id: run
         uses: ./
         with:
-          version: '0.6.0'
+          version: '0.7.0'
           command: run
           demo: 'true'
           duration: '1s'
@@ -240,3 +240,55 @@ jobs:
           assert data["status"] == "completed", data
           assert data["calls"]["count"] > 0 and data["calls"]["failed"] == 0, data
           '
+      - name: Start the loopback fixture
+        id: fixture
+        run: |
+          starling fixture --listen 127.0.0.1:8081 >"$RUNNER_TEMP/fixture.log" 2>&1 &
+          pid=$!
+          echo "pid=$pid" >> "$GITHUB_OUTPUT"
+          for _ in {1..100}; do
+            kill -0 "$pid" || break
+            if ( : </dev/tcp/127.0.0.1/8081 ) 2>/dev/null; then exit 0; fi
+            sleep 0.1
+          done
+          echo "Fixture did not become ready on port 8081" >&2
+          cat "$RUNNER_TEMP/fixture.log" >&2
+          exit 1
+      - name: Write a deterministic comparison baseline
+        run: |
+          # At 1 request/s and these percentiles, the example's absolute gates are stricter.
+          mkdir "$RUNNER_TEMP/action-baseline"
+          cat >"$RUNNER_TEMP/action-baseline/summary.json" <<'JSON'
+          {
+            "schema_version": 1,
+            "status": "completed",
+            "run": {"name": "Fixture baseline", "target_origin": "http://127.0.0.1:8081"},
+            "elapsed_ms": 20000,
+            "calls": {"count": 20, "failed": 0, "p50_ms": 400, "p95_ms": 400, "p99_ms": 700},
+            "operations": {"tools/call/echo": {"count": 20, "failed": 0}}
+          }
+          JSON
+      - name: Exercise run mode with assertions and a baseline
+        id: gate
+        uses: ./
+        with:
+          version: '0.7.0'
+          command: run
+          config: examples/performance-gate.yaml
+          duration: '2s'
+          assert: 'true'
+          baseline: ${{ runner.temp }}/action-baseline/summary.json
+      - name: Verify the performance and regression reports
+        env:
+          REPORT_DIR: ${{ steps.gate.outputs.report-path }}
+        run: |
+          for file in summary.json comparison.json junit.xml index.html; do
+            test -s "$REPORT_DIR/$file"
+          done
+          jq -e '.acceptance.status == "passed"' "$REPORT_DIR/summary.json"
+          jq -e '.regression.status == "passed"' "$REPORT_DIR/comparison.json"
+      - name: Stop the loopback fixture
+        if: always() && steps.fixture.outputs.pid != ''
+        env:
+          FIXTURE_PID: ${{ steps.fixture.outputs.pid }}
+        run: kill -TERM "$FIXTURE_PID"
