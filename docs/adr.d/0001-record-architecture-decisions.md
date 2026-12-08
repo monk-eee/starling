@@ -1,6 +1,6 @@
 # ADR-0001: Record architectural decisions alongside the code
 
-**Status:** Proposed · **Proposed:** 2026-11-20 · **Acceptance:** Not recorded.
+**Status:** Accepted · **Proposed:** 2026-11-20 · **Accepted:** 2026-12-08 by monk-eee ([#34](https://github.com/monk-eee/starling/pull/34))
 
 ## Context
 
@@ -24,5 +24,15 @@ routine fixes. This proposal does neither and adds no merge requirement.
 
 Starting at the [index](README.md), a contributor should be able to find a
 relevant record, distinguish a proposal from an accepted decision, and follow
-its evidence. The first three product records exercise that path. Adoption is
-pending maintainer review; the presence of these files is not acceptance.
+its evidence. The first three product records exercise that path. The
+presence of a record, or a passing check, is not acceptance; only the
+maintainer's recorded decision is.
+
+## Decision history
+
+- 2026-11-20: Proposed with ADR-0002 to ADR-0004 in commit
+  [`610b42b`](https://github.com/monk-eee/starling/commit/610b42b), pushed
+  directly to `main` without a pull request.
+- 2026-12-08: Accepted by maintainer monk-eee in
+  [#34](https://github.com/monk-eee/starling/pull/34). New records
+  still start as Proposed until a maintainer accepts them.

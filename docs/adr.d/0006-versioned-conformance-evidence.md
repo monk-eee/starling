@@ -1,6 +1,6 @@
 # ADR-0006: Report versioned, bounded MCP conformance evidence
 
-**Status:** Proposed
+**Status:** Accepted · **Proposed:** 2026-11-21 · **Accepted:** 2026-12-08 by monk-eee ([#34](https://github.com/monk-eee/starling/pull/34))
 
 ## Context and scope
 
@@ -32,4 +32,11 @@ passes an older profile and fails a modern one. The [fleet tests](../../tests/cl
 verify independent processes and a missing worker. See the [extension guide](../../developer.md#extending-the-conformance-suite)
 for the scope of each rule.
 
-Proposed 2026-11-21; acceptance not recorded.
+## Decision history
+
+- 2026-11-21: Proposed and implemented in
+  [#3](https://github.com/monk-eee/starling/pull/3).
+- 2026-12-08: Accepted by maintainer monk-eee in
+  [#34](https://github.com/monk-eee/starling/pull/34).
+  [ADR-0010](0010-product-boundary-and-contracts.md) keeps this profile a
+  bounded smoke beside the official MCP conformance framework.

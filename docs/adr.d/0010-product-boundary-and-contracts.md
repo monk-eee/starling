@@ -1,6 +1,6 @@
 # ADR-0010: Separate workload performance contracts from official MCP conformance
 
-**Status:** Proposed · **Proposed:** 2026-12-07 · **Acceptance:** Not recorded.
+**Status:** Accepted · **Proposed:** 2026-12-07 · **Accepted:** 2026-12-08 by monk-eee ([#34](https://github.com/monk-eee/starling/pull/34))
 
 ## Context and scope
 
@@ -34,8 +34,9 @@ What already exists in `v0.6.0` (see the [README](../../README.md) and
 - A YAML `assert` gate with `error_rate`, `p95`, `p99` and `min_requests`
   ([performance-gate example](../../examples/performance-gate.yaml)).
 
-What this record proposes is the boundary between those layers and the next
-contracts to build. It does not claim any proposed flag or file below exists.
+What this record proposed is the boundary between those layers and the next
+contracts to build. When proposed, none of the flags or files below existed;
+see the decision history for what has since landed.
 
 ## Proposal and alternatives
 
@@ -84,7 +85,9 @@ an offline artifact, not the dashboard.
 
 ### Follow-up contracts tracked by this record
 
-These are proposals, not current interfaces:
+These were proposals when this record was written. Both have since been
+implemented (see the decision history); the [developer guide](../../developer.md#compare-against-a-baseline)
+describes current behavior:
 
 1. **Expanded MCP performance contracts.** Add `throughput`,
    `initialize_success_rate`, `protocol_violations` and `tool_error_rate`
@@ -132,11 +135,25 @@ Observations that would contradict it:
   without a load-specific reason.
 - A workload schema change that requires control flow or user-defined
   functions to express a common scenario.
-- Once implemented, the follow-up contracts can be tested by running the
+- The follow-up contracts can be tested by running the
   [performance-gate example](../../examples/performance-gate.yaml) against the
   fixture with a contract set to fail and confirming exit 1, and by comparing
   a run with itself and confirming `comparison.json` reports no regression.
 
 ## Decision history
 
-- 2026-12-07: Proposed. No maintainer acceptance is recorded.
+- 2026-12-07: Proposed in [#24](https://github.com/monk-eee/starling/pull/24).
+- 2026-12-07: Expanded performance contracts implemented in
+  [#25](https://github.com/monk-eee/starling/pull/25). `--assert` landed as a
+  switch that *requires* a workload contract before the run starts, rather
+  than one that sets or overrides contracts from the command line.
+- 2026-12-07: Baseline comparison, `starling compare` and `comparison.json`
+  implemented in [#27](https://github.com/monk-eee/starling/pull/27).
+- 2026-12-07 to 2026-12-08: The GitHub Action exposed contracts and baselines
+  in [#26](https://github.com/monk-eee/starling/pull/26) and
+  [#28](https://github.com/monk-eee/starling/pull/28). Official MCP
+  conformance results are consumed in
+  [#31](https://github.com/monk-eee/starling/pull/31) and
+  [#32](https://github.com/monk-eee/starling/pull/32).
+- 2026-12-08: Accepted by maintainer monk-eee in
+  [#34](https://github.com/monk-eee/starling/pull/34).
