@@ -315,6 +315,50 @@ without one. `starling compare` sends no requests; it exits nonzero only when
 Check lines read like
 `p95 = 643.0 ms | baseline = 481.0 ms | regression = +33.7% | expected <= 15% [FAILED]`.
 
+### Attach official MCP conformance results
+
+[ADR-0010](docs/adr.d/0010-product-boundary-and-contracts.md) leaves spec
+compliance to the official
+[MCP Conformance Test Framework](https://github.com/modelcontextprotocol/conformance).
+[Upstream ingestion](src/upstream_conformance.rs) carries its verdict into the
+same report bundle as your performance results:
+
+```sh
+npx @modelcontextprotocol/conformance server --url http://127.0.0.1:8081/mcp -o out/upstream
+starling run --headless --config examples/local.yaml --report out/candidate \
+  --assert --upstream-conformance out/upstream
+```
+
+`--upstream-conformance` accepts the output directory (its
+`server-<scenario>-<timestamp>/checks.json` children and/or a top-level
+`checks.json`) or a single `checks.json`. It is read and validated before a
+report directory is reserved or any request is sent. Missing paths, non-array
+JSON, statuses outside `SUCCESS`, `FAILURE`, `WARNING`, `SKIPPED` and `INFO`,
+and results without checks fail fast. Errors give a line and column, never
+document values. Input size, directory entries, scenarios and check counts are
+bounded.
+
+Following [ADR-0004](docs/adr.d/0004-keep-payloads-out-of-results.md), only
+the scenario name (the directory name without `server-` and the timestamp, or
+`checks` for a standalone file), each check `id` and its `status` are read.
+`details`, `metadata`, `errorMessage`, `logs`, `description` and
+`specReferences` are dropped unparsed. The aggregate is written as
+`upstream-conformance.json` when the `json` format is selected, embedded as
+`upstream_conformance` in `summary.json`, `summary.yaml` and the offline HTML
+report, and listed as an `upstream_conformance` JUnit case (failed scenario
+names and check IDs only). It records `source`, `verdict` (`pass` when no
+check failed), scenario and check counts per status, `wire_schema_failures`
+(failed `wire-schema-valid` checks) and, per scenario, its counts and up to 64
+sorted `failed_check_ids`.
+
+Without `--assert` the results are informational and do not change the exit
+status. With `--assert` they satisfy the contract requirement on their own,
+or combine with `assert:` and `--baseline` rules: every active gate must pass.
+A failed upstream verdict saves the complete bundle, then exits nonzero with
+`upstream conformance failed: ...`. The CLI summary reads
+`Upstream conformance (modelcontextprotocol/conformance): PASS — 3/3 scenarios, 12 checks (10 passed, 0 failed, 1 warning, 0 wire-schema failures)`.
+Run `cargo test --locked --test cli upstream` after changing this contract.
+
 The [report writer](src/report.rs) uses the same serializers for the selected
 on-disk artifacts and live downloads. Run the CLI report-format regression
 (`cargo test --locked --test cli report_format_selection`) when changing that

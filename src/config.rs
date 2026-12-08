@@ -94,6 +94,13 @@ pub struct Config {
     /// Saved summary supplied with `run --baseline`; never read from the workload file.
     #[serde(skip)]
     pub baseline: Option<std::sync::Arc<crate::compare::BaselineSummary>>,
+    /// Results supplied with `run --upstream-conformance`; never read from the workload file.
+    #[serde(skip)]
+    pub upstream_conformance:
+        Option<std::sync::Arc<crate::upstream_conformance::UpstreamConformance>>,
+    /// Whether `run --assert` makes a failed upstream verdict fail the run.
+    #[serde(skip)]
+    pub upstream_gate: bool,
 }
 
 #[derive(Clone, Default, Deserialize)]
