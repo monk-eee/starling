@@ -409,12 +409,33 @@ class CommandAndArgvTests(unittest.TestCase):
                 with self.assertRaisesRegex(action.ActionError, "'baseline' requires command 'run'"):
                     action.validate_and_build_argv(self.bin_path, inputs, self.report_dir)
 
-    def test_baseline_rejects_controls_before_any_trimming(self):
-        for path in ["\nsaved", "saved\r", "a\tb", "saved\x00", "saved\x7f", "a\u0085b", "\u2028"]:
+    def test_upstream_forwarding_alone_and_with_regression_gate(self):
+        for path, env, flags in [
+            ("official results", {}, []),
+            ("server/checks.json", {"INPUT_ASSERT": "true", "INPUT_BASELINE": "base"},
+             ["--assert", "--baseline", "base"]),
+        ]:
             with self.subTest(path=path):
-                inputs = action.load_inputs({"INPUT_COMMAND": "run", "INPUT_BASELINE": path})
-                with self.assertRaisesRegex(action.ActionError, "control characters"):
+                inputs = action.load_inputs({"INPUT_COMMAND": "run", "INPUT_UPSTREAM_CONFORMANCE": path, **env})
+                self.assertEqual(action.validate_and_build_argv(self.bin_path, inputs, self.report_dir),
+                                 [str(self.bin_path), "run", "--headless", *flags, "--upstream-conformance",
+                                  path, "--report", str(self.report_dir)])
+
+    def test_upstream_rejected_outside_workload_runs(self):
+        for command, demo in [("setup", "false"), ("check", "false"), ("run", "true")]:
+            with self.subTest(command=command, demo=demo):
+                inputs = action.load_inputs({"INPUT_COMMAND": command, "INPUT_DEMO": demo,
+                                             "INPUT_UPSTREAM_CONFORMANCE": "official results"})
+                with self.assertRaisesRegex(action.ActionError, "'upstream-conformance' requires command 'run'"):
                     action.validate_and_build_argv(self.bin_path, inputs, self.report_dir)
+
+    def test_report_inputs_reject_controls_before_any_trimming(self):
+        for key in ["INPUT_BASELINE", "INPUT_UPSTREAM_CONFORMANCE"]:
+            for path in ["\nsaved", "saved\r", "a\tb", "saved\x00", "saved\x7f", "a\u0085b", "\u2028"]:
+                with self.subTest(key=key, path=path):
+                    inputs = action.load_inputs({"INPUT_COMMAND": "run", key: path})
+                    with self.assertRaisesRegex(action.ActionError, "control characters"):
+                        action.validate_and_build_argv(self.bin_path, inputs, self.report_dir)
 
     def test_parse_bool_rejects_non_boolean(self):
         self.assertTrue(action.parse_bool("true", "demo"))
@@ -425,6 +446,46 @@ class CommandAndArgvTests(unittest.TestCase):
 
 
 class JobSummaryFormattingTests(unittest.TestCase):
+    def test_official_verdict_and_bounded_public_identifiers_in_job_summary(self):
+        with TemporaryDirectory() as tmp:
+            report = Path(tmp)
+            for failed in [0, 1]:
+                verdict = "fail" if failed else "pass"
+                row = dict(name="server-init", verdict=verdict, passed=1-failed, failed=failed,
+                           warnings=1, skipped=2, info=0, failed_check_ids=[])
+                scenarios = [dict(row, name=f"server-{i}") for i in range(6)]
+                if failed:
+                    for scenario in scenarios:
+                        scenario["failed_check_ids"] = [
+                            "wire/schema.v1", "https://private.test", '{"args":"PRIVATE"}',
+                            "//private.test/path", "X" * 81, "truncated-id",
+                        ]
+                    scenarios.insert(0, dict(row, name="/private/path"))
+                n = len(scenarios)
+                block = dict(source="modelcontextprotocol/conformance", verdict=verdict, scenarios=scenarios,
+                             scenarios_total=n, scenarios_passed=n*(1-failed), scenarios_failed=n*failed,
+                             checks_total=4*n, passed=n*(1-failed), failed=n*failed, warnings=n,
+                             skipped=2*n, info=0, wire_schema_failures=failed, payload="PRIVATE")
+                (report / "summary.json").write_text(json.dumps({"upstream_conformance": block}), encoding="utf-8")
+                summary = report / f"{verdict}.md"
+                action.append_step_summary(action.render_step_summary("run", report, exit_code=failed), summary)
+                md = summary.read_text(encoding="utf-8")
+                self.assertIn(f"#### Upstream MCP Conformance\n\n**Verdict:** `{verdict.upper()}`", md)
+                self.assertIn(f"{n*(1-failed)}/{n} passed, {n*failed} failed", md)
+                self.assertIn(f"| {n*(1-failed)} | {n*failed} | {n} | {2*n} | {failed} |", md)
+                if failed:
+                    self.assertIn("`server-4`: `wire/schema.v1`", md)
+                else:
+                    self.assertNotIn("`server-0`", md)
+                for forbidden in ["server-5", "private", "PRIVATE", "X"*80, "truncated-id"]:
+                    self.assertNotIn(forbidden, md)
+
+                for invalid in [dict(source="unofficial"), dict(verdict="PRIVATE"),
+                                dict(passed=True), dict(wire_schema_failures="PRIVATE")]:
+                    malformed = action.format_run_summary({"upstream_conformance": {**block, **invalid}})
+                    self.assertNotIn("Upstream MCP Conformance", malformed)
+                    self.assertNotIn("PRIVATE", malformed)
+
     def test_conformance_summary_formats_verdicts_without_leaking_extra_fields(self):
         sample = {
             "schema_version": 1,

@@ -89,6 +89,7 @@ class ActionInputs:
     demo: bool = False
     require_assert: bool = False
     baseline: str = ""
+    upstream_conformance: str = ""
     duration: str = ""
     report: str = ""
     report_format: str = ""
@@ -146,6 +147,7 @@ def load_inputs(env: dict[str, str] | None = None) -> ActionInputs:
         demo=parse_bool(source.get("INPUT_DEMO"), "demo", default=False),
         require_assert=parse_bool(source.get("INPUT_ASSERT"), "assert"),
         baseline=source.get("INPUT_BASELINE", ""),
+        upstream_conformance=source.get("INPUT_UPSTREAM_CONFORMANCE", ""),
         duration=(source.get("INPUT_DURATION") or "").strip(),
         report=(source.get("INPUT_REPORT") or "").strip(),
         report_format=(source.get("INPUT_FORMAT") or "").strip(),
@@ -419,11 +421,13 @@ def validate_and_build_argv(
         )
     if inputs.require_assert and (command != "run" or inputs.demo):
         raise ActionError("Input 'assert' requires command 'run' without demo='true'")
-    if inputs.baseline:
+    for name, path in (("baseline", inputs.baseline), ("upstream-conformance", inputs.upstream_conformance)):
+        if not path:
+            continue
         if command != "run" or inputs.demo:
-            raise ActionError("Input 'baseline' requires command 'run' without demo='true'")
-        if re.search(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", inputs.baseline):
-            raise ActionError("Input 'baseline' cannot contain control characters or newlines")
+            raise ActionError(f"Input '{name}' requires command 'run' without demo='true'")
+        if re.search(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", path):
+            raise ActionError(f"Input '{name}' cannot contain control characters or newlines")
 
     if command == "setup":
         disallowed = [
@@ -511,6 +515,8 @@ def validate_and_build_argv(
         argv.append("--assert")
     if inputs.baseline:
         argv.extend(["--baseline", inputs.baseline])
+    if inputs.upstream_conformance:
+        argv.extend(["--upstream-conformance", inputs.upstream_conformance])
     if not inputs.demo and inputs.config:
         argv.extend(["--config", inputs.config])
     if inputs.endpoint:
@@ -622,6 +628,49 @@ def _comparison_lines(comparison: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _upstream_identifier(value: Any) -> bool:
+    return (isinstance(value, str) and len(value) <= 80
+            and not value.lower().startswith("www.")
+            and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*", value) is not None)
+
+
+def _upstream_lines(block: dict[str, Any]) -> list[str]:
+    verdict = block.get("verdict")
+    scenarios = block.get("scenarios")
+    counters = ("scenarios_passed", "scenarios_total", "scenarios_failed", "checks_total",
+                "passed", "failed", "warnings", "skipped", "info", "wire_schema_failures")
+    if (block.get("source") != "modelcontextprotocol/conformance" or verdict not in ("pass", "fail")
+            or not isinstance(scenarios, list)
+            or any(type(block.get(k)) is not int or not 0 <= block[k] < 2**64 for k in counters)):
+        return []
+
+    lines = [
+        "#### Upstream MCP Conformance", "",
+        f"**Verdict:** `{verdict.upper()}`", "",
+        f"**Scenarios:** {block['scenarios_passed']}/{block['scenarios_total']} passed, "
+        f"{block['scenarios_failed']} failed", "",
+        "| Checks passed | Failed | Warnings | Skipped | Wire schema failures |",
+        "| ---: | ---: | ---: | ---: | ---: |",
+        f"| {block['passed']} | {block['failed']} | {block['warnings']} | {block['skipped']} | "
+        f"{block['wire_schema_failures']} |", "",
+    ]
+    if block["failed"]:
+        shown = 0
+        for scenario in scenarios:
+            if not isinstance(scenario, dict) or scenario.get("verdict") != "fail":
+                continue
+            name, ids = scenario.get("name"), scenario.get("failed_check_ids")
+            if not _upstream_identifier(name) or not isinstance(ids, list):
+                continue
+            safe_ids = [f"`{item}`" for item in ids[:5] if _upstream_identifier(item)]
+            lines.append(f"- `{name}`" + (": " + ", ".join(safe_ids) if safe_ids else ""))
+            shown += 1
+            if shown == 5:
+                break
+        lines.append("")
+    return lines
+
+
 def format_run_summary(data: dict[str, Any], *, exit_code: int = 0) -> str:
     """Format a privacy-safe Markdown summary from summary.json (ADR-0004)."""
     status = data.get("status")
@@ -701,6 +750,10 @@ def format_run_summary(data: dict[str, Any], *, exit_code: int = 0) -> str:
     comparison = data.get("comparison")
     if isinstance(comparison, dict):
         lines.extend(_comparison_lines(comparison))
+
+    upstream = data.get("upstream_conformance")
+    if isinstance(upstream, dict):
+        lines.extend(_upstream_lines(upstream))
 
     return "\n".join(lines)
 
