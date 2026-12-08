@@ -115,7 +115,22 @@ Use `if: always()` with `steps.<id>.outputs.report-path` so generated HTML, JSON
 
 ### 5. Pinning the Action version
 
-For reproducible CI, pin the Action to an immutable release tag (such as `monk-eee/starling@v0.8.0`) or a full 40-character commit SHA (`monk-eee/starling@<commit-sha>`). Keep `version` pinned to an explicit release (e.g. `'0.8.0'`) unless you intentionally want `version: 'latest'` to resolve the newest GitHub Release at runtime.
+Choose one of these references in `uses:`:
+
+| Reference | Moves? | Use it when |
+| --- | --- | --- |
+| `monk-eee/starling@v0.8.0` (exact release) | Never | You want reproducible builds. **Recommended.** |
+| `monk-eee/starling@v0` (floating major tag) | Yes, to each new stable `v0.x.y` release | You want new `v0` releases automatically. |
+| `monk-eee/starling@<commit-sha>` (full 40-character SHA) | Never | Your policy requires immutable commit pins. |
+
+The release workflow moves `v0` to the released commit after it publishes each
+stable `v0.x.y`, once the initial `v0` tag exists. It only moves the tag forward.
+Rerunning an older release leaves it unchanged. Before `v1.0`, a minor `v0.x`
+release may change inputs or behavior, so `@v0` can pick up such a change
+without a change to your workflow. Pin the exact release if a CI run must be
+repeatable, and update it deliberately (for example, with Dependabot).
+
+Keep `version` pinned to an explicit release (e.g. `'0.8.0'`) unless you intentionally want `version: 'latest'` to resolve the newest GitHub Release at runtime. The Action ref and the `version` input are independent: `@v0` does not change which CLI `version` installs.
 
 ## Two-stage CI workflow
 
@@ -207,4 +222,4 @@ Once this Action is merged to `main` and tagged in a release (for example `v0.8.
 2. Check **"Publish this Action to the GitHub Marketplace"** in the release form. GitHub validates root [action.yml](../action.yml) (`name`, `description`, `branding`, `inputs`, `outputs`, `runs`).
 3. Choose the Marketplace categories (recommended: primary **Testing**, secondary **Continuous integration**).
 4. Confirm the release assets (`starling-<version>-<target>.tar.gz` and `SHA256SUMS.txt`) are attached by the Release workflow, then click **Publish release**.
-5. Optionally update a floating major tag (such as `v0`) only if you decide to offer a moving major-version alias; otherwise recommend exact release tags or commit SHAs.
+5. The Release workflow moves the floating major tag (`v<MAJOR>`, such as `v0`) to the released commit through the Git refs API. It only does this for the newest stable `vMAJOR.MINOR.PATCH` in that major series. If the Homebrew or GitHub Release step fails, the tag stays where it was. Floating tags never trigger the Release workflow, because it only matches `v*.*.*` tags.
