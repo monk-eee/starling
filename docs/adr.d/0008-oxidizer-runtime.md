@@ -1,6 +1,6 @@
 # ADR-0008: Replace Tokio with Oxidizer and native transports
 
-**Status:** Proposed · **Proposed:** 2026-12-04 · **Acceptance:** Not recorded.
+**Status:** Accepted · **Proposed:** 2026-12-04 · **Accepted:** 2026-12-08 by monk-eee ([#34](https://github.com/monk-eee/starling/pull/34))
 
 ## Context and scope
 
@@ -9,9 +9,10 @@ The requested direction is to replace Tokio and related infrastructure with
 usable, shareable way to get started. Oxidizer is a collection of crates, not
 a drop-in replacement for every component of Starling's network stack.
 The user requires a fully Tokio-free implementation and explicitly rejects
-compatibility bridges. This record defines that implementation target and
-its verification; it does not record maintainer acceptance, an implemented
-migration, benchmark results, or a release. The amended design deliberately
+compatibility bridges. This record defined that implementation target and
+its verification before the migration, which landed in
+[#14](https://github.com/monk-eee/starling/pull/14); it does not record
+benchmark results or a release. The amended design deliberately
 changes the internal flock wire transport; it preserves public workload,
 report and MCP contracts, not cross-version gRPC interoperability.
 
@@ -19,7 +20,7 @@ The baseline is `main` at `e412315bbfaf8ed35c18267879d20f2c2cc1c569`.
 The [developer guide](../../developer.md) and
 [public fixture workload](../../examples/local.yaml) describe current
 behavior; future interfaces in the specification are not migration inputs.
-The [manifest](../../Cargo.toml) currently declares:
+At that baseline, the [manifest](../../Cargo.toml) declared:
 
 | Boundary | Current implementation and migration constraint |
 |---|---|
@@ -402,16 +403,18 @@ Implementation verification must record exact commands and actual outcomes:
    workers, one request per virtual user, deadlines, cancellation, final drain,
    join failure and child cleanup. For example safety, run the new
    `cargo test --locked --test cli examples::` tests and
-   `python3 tests/contributor_hooks.py`. The new selector is a planned test,
-   not an existing test or a reported pass.
+   `python3 tests/contributor_hooks.py`. The selector was planned when this
+   record was written; [#12](https://github.com/monk-eee/starling/pull/12)
+   added it in [`tests/cli/examples.rs`](../../tests/cli/examples.rs).
 2. On integration run the [documented checks](../../developer.md#test-changes):
    `cargo fmt --all -- --check`,
    `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`,
    `cargo test --locked --workspace --all-features` and
    `cargo build --locked --release`. Capture the dependency inventory above.
    Preserve the measured coverage baseline without exclusions or weakened
-   checks. [PR #9](https://github.com/monk-eee/starling/pull/9)'s coverage work
-   is independent; do not describe its proposed floor as already on `main`.
+   checks. [PR #9](https://github.com/monk-eee/starling/pull/9) has since
+   merged the 90% floors in [`tests/coverage.py`](../../tests/coverage.py);
+   keep them.
 3. Install from the integrated checkout and perform the
    [out-of-checkout CLI smoke test](../../QUICKSTART.md#verify-the-install-and-read-the-logs).
    Confirm report creation, positive successful request counts, default
@@ -463,3 +466,11 @@ Protobuf over HTTP/1.1 + mTLS for the two internal endpoints. Record the
 Tokio-free published-crate selections and intentional mixed-version wire
 break without relaxing zero Tokio, no bridges or ADR-0002–0006 invariants.
 Status remains Proposed; maintainer acceptance is not recorded.
+
+Implemented 2026-12-04 in [#14](https://github.com/monk-eee/starling/pull/14)
+(native Oxidizer/Arty runtime, zero Tokio in `Cargo.lock`), after the
+proposal in [#10](https://github.com/monk-eee/starling/pull/10). The safe
+public examples landed in [#12](https://github.com/monk-eee/starling/pull/12).
+
+Accepted 2026-12-08 by maintainer monk-eee in
+[#34](https://github.com/monk-eee/starling/pull/34).

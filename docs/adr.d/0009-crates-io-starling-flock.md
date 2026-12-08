@@ -1,6 +1,6 @@
 # ADR-0009: Publish Starling to crates.io as `starling-flock`
 
-**Status:** Proposed · **Proposed:** 2026-12-04 · **Acceptance:** Not recorded.
+**Status:** Accepted · **Proposed:** 2026-12-04 · **Accepted:** 2026-12-08 by monk-eee ([#34](https://github.com/monk-eee/starling/pull/34))
 
 ## Context and scope
 
@@ -34,10 +34,11 @@ shape this decision:
 - **Active runtime and documentation work:** Parallel branches
   `feature/oxidizer-runtime` ([ADR-0008](0008-oxidizer-runtime.md)) and
   `docs/safe-public-examples` own `Cargo.toml`, `Cargo.lock`, `build.rs`,
-  `src/**`, `examples/**`, and user guides. This record specifies the
+  `src/**`, `examples/**`, and user guides. This record specified the
   packaging, release, and verification design without modifying those files
-  before those branches merge. It does not record maintainer acceptance, a
-  completed packaging change, or a published release.
+  before those branches merged ([#14](https://github.com/monk-eee/starling/pull/14)
+  and [#12](https://github.com/monk-eee/starling/pull/12)). The packaging
+  change landed afterwards in [#15](https://github.com/monk-eee/starling/pull/15).
 
 ## Proposal and alternatives
 
@@ -181,12 +182,14 @@ zero-Tokio runtime stack specified by [ADR-0008](0008-oxidizer-runtime.md).
   and requires an alternative short-lived credential policy, or if a
   supported public Rust library API is requested.
 
-### Planned verification (not yet run)
+### Verification
 
-All checks below are implementation requirements to execute when the
-packaging PR is opened after `feature/oxidizer-runtime` and
-`docs/safe-public-examples` merge. None of these packaging builds or release
-checks have been run as part of this proposal:
+These checks were written as requirements before implementation.
+[#15](https://github.com/monk-eee/starling/pull/15) implemented them in the
+`Package (crates.io)` job of [`.github/workflows/cli.yml`](../../.github/workflows/cli.yml)
+using [`tests/package_smoke.py`](../../tests/package_smoke.py); see
+[Verify crates.io packaging](../../developer.md#verify-cratesio-packaging).
+This record does not report their results:
 
 1. Build the dashboard (`npm --prefix web ci && npm --prefix web run build`)
    and run `cargo package --locked --list` to verify the exact file list:
@@ -214,6 +217,10 @@ a repository checkout or Node.js toolchain.
 
 ## Decision history
 
-Proposed 2026-12-04. Acceptance, deciding maintainer, and public review
-reference are not recorded. Authoring this record does not reserve or publish
-a crate on crates.io, approve a release, or supersede earlier proposed ADRs.
+- 2026-12-04: Proposed in [#11](https://github.com/monk-eee/starling/pull/11).
+  Authoring this record did not reserve or publish a crate on crates.io or
+  approve a release.
+- 2026-12-04: Packaging, CI verification and tag-gated release automation
+  implemented in [#15](https://github.com/monk-eee/starling/pull/15).
+- 2026-12-08: Accepted by maintainer monk-eee in
+  [#34](https://github.com/monk-eee/starling/pull/34).

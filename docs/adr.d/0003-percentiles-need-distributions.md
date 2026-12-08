@@ -1,6 +1,6 @@
 # ADR-0003: Compute latency percentiles from distributions, not percentiles
 
-**Status:** Proposed · **Proposed:** 2026-11-20 · **Acceptance:** Not recorded.
+**Status:** Accepted · **Proposed:** 2026-11-20 · **Accepted:** 2026-12-08 by monk-eee ([#34](https://github.com/monk-eee/starling/pull/34))
 
 ## Context
 
@@ -27,3 +27,13 @@ regression, run `cargo test --locked merge_samples_not_percentiles_and_keep_fina
 after [building the dashboard](../../developer.md#build-and-run-from-a-checkout).
 The case combines unequal sample populations and checks the final partial
 interval. It is not evidence that cross-worker aggregation exists.
+
+## Decision history
+
+- 2026-11-20: Proposed in commit
+  [`610b42b`](https://github.com/monk-eee/starling/commit/610b42b), pushed
+  directly to `main` without a pull request.
+- 2026-11-21: [#2](https://github.com/monk-eee/starling/pull/2) linked the
+  separate opt-in exporter ([ADR-0005](0005-process-telemetry.md)).
+- 2026-12-08: Accepted by maintainer monk-eee in
+  [#34](https://github.com/monk-eee/starling/pull/34).

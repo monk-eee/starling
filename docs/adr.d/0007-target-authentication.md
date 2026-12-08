@@ -1,13 +1,13 @@
 # ADR-0007: Scope authentication to the MCP target
 
-**Status:** Proposed
+**Status:** Accepted · **Proposed:** 2026-11-23 · **Accepted:** 2026-12-08 by monk-eee ([#34](https://github.com/monk-eee/starling/pull/34))
 
 ## Context and scope
 
 [MCP sessions](../../src/mcp.rs) can use HTTP or HTTPS. HTTPS authenticates
-the **server**; Starling does not yet authenticate the **client** to an MCP
-target. The credentials for bird telemetry and for optional OTLP export are
-for different peers and must not be reused.
+the **server**; when this record was proposed, Starling did not authenticate
+the **client** to an MCP target. The credentials for bird telemetry and for
+optional OTLP export are for different peers and must not be reused.
 
 ## Proposal and alternatives
 
@@ -27,13 +27,20 @@ let an unrelated workload select its recipient.
 
 ## Consequences and verification
 
-Until this is implemented, endpoints requiring client credentials cannot
-be tested directly. Before shipping it, exercise two synthetic HTTPS
-origins: only the intended one should receive the credential. Verify denied
-credentials fail the run and that no secret occurs in diagnostics, live
-frames, reports or [OTLP](0005-process-telemetry.md). The
+Before [#22](https://github.com/monk-eee/starling/pull/22), endpoints
+requiring client credentials could not be tested directly. That change
+implements a bearer token bound to one exact HTTPS origin through
+[`target.auth` or `--bearer-env`/`--auth-origin`](../../developer.md#connect-across-machines);
+OAuth acquisition/refresh and target mTLS remain separate decisions. The
+[authentication tests](../../tests/cli/auth.rs) exercise two synthetic HTTPS
+origins and check that only the intended one receives the credential. They
+also verify that denied credentials fail the run and that no secret occurs in
+diagnostics, live frames, reports or [OTLP](0005-process-telemetry.md). The
 [report privacy boundary](0004-keep-payloads-out-of-results.md) still applies.
 
 ## Decision history
 
-Proposed 2026-11-23; acceptance not recorded.
+- 2026-11-23: Proposed in [#6](https://github.com/monk-eee/starling/pull/6).
+- 2026-12-07: Implemented in [#22](https://github.com/monk-eee/starling/pull/22).
+- 2026-12-08: Accepted by maintainer monk-eee in
+  [#34](https://github.com/monk-eee/starling/pull/34).
