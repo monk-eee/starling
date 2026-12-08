@@ -1,0 +1,44 @@
+# Copy into .github/workflows/ after the Starling v0.8.0 release.
+# Pin @modelcontextprotocol/conformance in the consuming repo's npm lockfile.
+# Set the MCP_TEST_URL repository variable to a ready, runner-accessible test
+# server. Point starling.yaml at the same server and configure assert and
+# baseline rules. Save a comparable reference run at baselines/summary.json.
+name: Qualify MCP server
+on: workflow_dispatch
+permissions:
+  contents: read
+
+jobs:
+  qualify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+
+      - name: 'Stage 1: check official MCP server conformance'
+        env:
+          MCP_TEST_URL: ${{ vars.MCP_TEST_URL }}
+        run: npx --no-install @modelcontextprotocol/conformance server --url "${MCP_TEST_URL:?Set MCP_TEST_URL}" -o conformance-results
+
+      - name: 'Stage 2: check workload correctness and performance under load'
+        id: workload
+        uses: monk-eee/starling@v0.8.0
+        with:
+          version: '0.8.0'
+          command: run
+          config: starling.yaml
+          assert: 'true'
+          baseline: baselines/summary.json
+          upstream-conformance: conformance-results
+          format: 'html,json,junit'
+
+      - name: Upload qualification report
+        if: always() && steps.workload.outputs.report-path != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: mcp-qualification
+          path: ${{ steps.workload.outputs.report-path }}
+          if-no-files-found: error

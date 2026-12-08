@@ -396,6 +396,13 @@ starling check --config deployment.yaml --all-protocols --report "$artifacts/con
 starling run --config deployment.yaml --headless --report "$artifacts/workload"
 ```
 
+For official MCP spec qualification rather than a Starling smoke check, use
+the [two-stage GitHub Actions workflow](examples/workflows/mcp-qualification.yml).
+It runs the official suite first, then checks your workload under load.
+`v0.7.0` supports `assert` and `baseline`; importing the official results
+with `upstream-conformance` (`--upstream-conformance`) targets the next
+release from `main` (`v0.8.0+`).
+
 Use `--all-protocols` only if the service must support every listed revision;
 otherwise choose just the expected ones. Publish `conformance/conformance.json`
 and the selected workload files (by default: `index.html`, `run.json`, `summary.json`,

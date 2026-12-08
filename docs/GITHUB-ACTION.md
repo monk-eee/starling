@@ -125,7 +125,7 @@ that *your workload* still returns correct results and meets its thresholds at
 the configured concurrency. `starling check` is a bounded protocol smoke test,
 not a substitute for stage 1 (see [proposed ADR-0010](adr.d/0010-product-boundary-and-contracts.md)).
 
-Add these steps to the same Linux job after checkout, `npm ci` (with the
+For `v0.7.0`, add these steps to the same Linux job after checkout, `npm ci` (with the
 conformance package pinned in your dev dependencies), and starting your test
 server. Point `starling.yaml` at that same ready server; configure concurrent
 users, per-case assertions, and a nonempty `assert:` mapping using the
@@ -149,6 +149,19 @@ Keep the default success condition on stage 2 so a failed compliance test
 stops the pipeline before load starts. Use `if: always()` only on the report
 upload as shown above.
 
+For a unified report, use the [two-stage qualification workflow](../examples/workflows/mcp-qualification.yml).
+Stage 1 saves official server results with `-o conformance-results`. Stage 2
+passes that directory to Starling alongside the baseline and uploads only the
+Starling HTML/JSON/JUnit report, not raw upstream evidence. With JSON enabled,
+the Job Summary shows the upstream verdict, scenario totals, check counts and
+wire schema failures. For failed checks it lists up to five failing scenario
+identifiers with up to five check IDs each; free-form diagnostics are omitted.
+
+`upstream-conformance` and the CLI flag `--upstream-conformance` target the
+next release (`v0.8.0+`) from `main`. The recipe needs both the new Action
+**and** the new binary: pin `uses` and `version` after release. `v0.7.0`
+supports `assert` and `baseline` but cannot import upstream results.
+
 ## Inputs
 
 | Input | Default | Description |
@@ -163,6 +176,7 @@ upload as shown above.
 | `demo` | `'false'` | Run against Starling's built-in loopback fixture (`command: check` or `run`). |
 | `assert` | `'false'` | Require a configured performance contract (`--assert`); valid only with `command: run` and without demo. Requires `v0.7.0` or later. |
 | `baseline` | `''` | Saved baseline `summary.json` or report directory (`--baseline`); valid only with `command: run` and without demo. Requires `v0.7.0` or later. |
+| `upstream-conformance` | `''` | Official server results directory or `checks.json` file (`--upstream-conformance`); `command: run` only, without demo. Requires `v0.8.0+`. |
 | `duration` | `''` | Duration override such as `10s` (`command: run` only). |
 | `report` | `''` | Output report directory path (must not already exist; defaults to a fresh path under `$RUNNER_TEMP/starling-report` for `check` and `run`). |
 | `format` | `''` | Comma-separated report formats such as `html,json,junit` (`command: run` only). |
