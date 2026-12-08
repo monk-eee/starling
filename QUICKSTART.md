@@ -14,7 +14,7 @@ On macOS or Linux with [Homebrew](https://brew.sh/), install `starling` from
 
 ```sh
 brew install monk-eee/tap/starling
-starling --version  # starling 0.7.0
+starling --version  # starling 0.8.0
 ```
 
 Releases `v0.5.1` and later ship prebuilt macOS and Linux tarballs (`aarch64`
@@ -28,7 +28,7 @@ Command Line Tools on macOS or `build-essential` on Debian/Ubuntu):
 
 ```sh
 cargo install --locked starling-flock
-starling --version  # starling 0.7.0
+starling --version  # starling 0.8.0
 ```
 
 The crates.io package name is `starling-flock`; the installed executable is
@@ -41,17 +41,17 @@ pins [1.99.1](rust-toolchain.toml)), Node.js 22.12+ with npm, and a native
 linker. Build the web assets first: Cargo embeds them in the binary.
 
 ```sh
-git clone --branch v0.7.0 https://github.com/monk-eee/starling.git
+git clone --branch v0.8.0 https://github.com/monk-eee/starling.git
 cd starling
 npm --prefix web ci
 npm --prefix web run build
 cargo install --path . --locked
-starling --version  # starling 0.7.0
+starling --version  # starling 0.8.0
 ```
 
 If `starling` is not found after installing, add Cargo's bin directory to
 your shell's `PATH` (usually `export PATH="$HOME/.cargo/bin:$PATH"`).
-To build the development version from `main`, omit `--branch v0.7.0` when
+To build the development version from `main`, omit `--branch v0.8.0` when
 cloning.
 
 Once installed, the binary contains the dashboard, fixture and starter YAML.
@@ -221,10 +221,9 @@ pass. The collector does not send workloads or commands.
 
 In CI, the [two-stage qualification workflow](examples/workflows/mcp-qualification.yml)
 checks official MCP conformance before running a workload against the same
-server. Use `assert` and `baseline` with `v0.7.0`. To include the official
-results in the workload report, use the `upstream-conformance` Action input
-(`starling run --upstream-conformance`), targeting the next release from
-`main` (`v0.8.0+`).
+server. Pin `monk-eee/starling@v0.8.0` and `version: '0.8.0'`, then pass
+the official results directory to the `upstream-conformance` Action input
+(`starling run --upstream-conformance`) to include it in the workload report.
 
 For deployment verification, run the [separate conformance and workload
 acceptance gates](README.md#use-conformance-and-performance-as-deployment-gates).

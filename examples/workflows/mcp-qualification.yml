@@ -1,4 +1,4 @@
-# Copy into .github/workflows/ after the Starling v0.8.0 release.
+# Copy into .github/workflows/ in the repository that runs the workload.
 # Pin @modelcontextprotocol/conformance in the consuming repo's npm lockfile.
 # Set the MCP_TEST_URL repository variable to a ready, runner-accessible test
 # server. Point starling.yaml at the same server and configure assert and
