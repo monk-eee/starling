@@ -1,6 +1,6 @@
 # ADR-0005: Export process telemetry without exporting workloads
 
-**Status:** Proposed
+**Status:** Accepted · **Proposed:** 2026-11-21 · **Accepted:** 2026-12-08 by monk-eee ([#34](https://github.com/monk-eee/starling/pull/34))
 
 ## Context and scope
 
@@ -35,4 +35,10 @@ Revisit the allowed fields before adding another attribute or sink.
 
 ## Decision history
 
-Proposed 2026-11-21; acceptance not recorded.
+- 2026-11-21: Proposed and implemented in
+  [#2](https://github.com/monk-eee/starling/pull/2).
+- 2026-12-04: [#14](https://github.com/monk-eee/starling/pull/14) preserved
+  the default stderr schema, explicit OTLP opt-in and field allowlist on the
+  Oxidizer runtime ([ADR-0008](0008-oxidizer-runtime.md)).
+- 2026-12-08: Accepted by maintainer monk-eee in
+  [#34](https://github.com/monk-eee/starling/pull/34).
