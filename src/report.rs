@@ -201,6 +201,11 @@ pub fn write(dir: &Path, frame: &Frame) -> Result<()> {
     if let Some(comparison) = &frame.view.comparison {
         json(dir, crate::compare::COMPARISON, comparison)?;
     }
+    if let Some(upstream) = &frame.view.upstream_conformance
+        && frame.view.run.report_formats.contains(&Format::Json)
+    {
+        json(dir, crate::upstream_conformance::FILE, upstream)?;
+    }
     for format in [
         Format::Json,
         Format::Yaml,
@@ -311,6 +316,28 @@ fn junit(frame: &Frame) -> Result<String> {
         }
         cases.push_str("</system-out></testcase>\n");
     }
+    let upstream = frame.view.upstream_conformance.as_ref();
+    if let Some(result) = upstream {
+        cases.push_str("  <testcase name=\"upstream_conformance\">");
+        if let Some(reason) = result.failure() {
+            failures += 1;
+            write!(cases, "<failure message=\"{}\"/>", escape(&reason))?;
+        }
+        cases.push_str("<system-out>");
+        for scenario in &result.scenarios {
+            write!(
+                cases,
+                "{} ({})",
+                escape(&scenario.name),
+                scenario.verdict.label()
+            )?;
+            if !scenario.failed_check_ids.is_empty() {
+                write!(cases, ": {}", escape(&scenario.failed_check_ids.join(", ")))?;
+            }
+            cases.push('\n');
+        }
+        cases.push_str("</system-out></testcase>\n");
+    }
     let infrastructure_failure = failures == 0 && frame.view.status == Status::Failed;
     if infrastructure_failure {
         failures += 1;
@@ -322,6 +349,7 @@ fn junit(frame: &Frame) -> Result<String> {
             + skipped
             + usize::from(frame.view.acceptance.is_some())
             + usize::from(regression.is_some())
+            + usize::from(upstream.is_some())
             + usize::from(infrastructure_failure)
     ))
 }

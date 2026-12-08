@@ -41,6 +41,8 @@ mod https;
 mod protocol;
 #[path = "cli/telemetry.rs"]
 mod telemetry;
+#[path = "cli/upstream_conformance.rs"]
+mod upstream_conformance;
 
 fn run_arty_test<F, Fut>(f: F)
 where

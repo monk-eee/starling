@@ -24,6 +24,7 @@ use crate::{
     report,
     rt::{self, CancelToken, Interval, WatchReceiver, WatchSender, watch_channel},
     telemetry::Telemetry,
+    upstream_conformance::UpstreamConformance,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -121,6 +122,8 @@ pub struct Overview {
     pub acceptance: Option<GateResult>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub comparison: Option<Comparison>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upstream_conformance: Option<UpstreamConformance>,
     pub elapsed_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub open_interval: Option<Point>,
@@ -260,6 +263,7 @@ impl State {
                 reason: self.failure.clone(),
                 acceptance,
                 comparison,
+                upstream_conformance: cfg.upstream_conformance.as_deref().cloned(),
                 elapsed_ms,
                 open_interval: if finish {
                     None
@@ -317,6 +321,12 @@ impl State {
                 gate.as_ref()
                     .and_then(GateResult::failure)
                     .or_else(|| comparison.as_ref().and_then(Comparison::failure))
+                    .or_else(|| {
+                        cfg.upstream_conformance
+                            .as_deref()
+                            .filter(|_| cfg.upstream_gate)
+                            .and_then(UpstreamConformance::failure)
+                    })
             };
         }
         self.status = if self.failure.is_some() {

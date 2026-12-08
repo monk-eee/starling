@@ -144,6 +144,80 @@ test("an offline report answers what changed against a saved baseline", async ({
   }
 });
 
+test("an offline report shows imported upstream MCP conformance results without payloads", async ({ page }, info) => {
+  test.setTimeout(60000);
+  const children = [];
+  try {
+    const target = await launch(["fixture", "--listen", "127.0.0.1:0"], "Fixture: ", children);
+    const dir = info.outputPath("upstream");
+    await mkdir(dir, { recursive: true });
+    const workload = join(dir, "workload.yaml");
+    await writeFile(workload, JSON.stringify({ run: { name: "Upstream companion", duration: "1s", seed: 7 },
+      target: { url: target, protocol: "2025-11-25" }, load: { users: 1, wait: 0, timeout: "3s" },
+      report: { formats: ["html", "json", "junit"] }, tasks: [{ tool: "echo", weight: 1, arguments: { text: "hi" } }] }));
+    const results = async (name, scenarios) => {
+      for (const [scenario, checks] of Object.entries(scenarios)) {
+        const scenarioDir = join(dir, name, `server-${scenario}-2026-01-02T03-04-05-678Z`);
+        await mkdir(scenarioDir, { recursive: true });
+        await writeFile(join(scenarioDir, "checks.json"), JSON.stringify(checks.map(([id, status]) => ({
+          id, name: id, status, timestamp: "2026-01-02T03:04:05.678Z", description: "PRIVATE_UPSTREAM_PAYLOAD",
+          errorMessage: "PRIVATE_UPSTREAM_PAYLOAD", details: { body: "PRIVATE_UPSTREAM_PAYLOAD" },
+          logs: ["PRIVATE_UPSTREAM_PAYLOAD"] }))));
+      }
+      return join(dir, name);
+    };
+    const run = async (name, extra, ok) => {
+      const report = join(dir, name);
+      const result = await runCli(["run", "--headless", "--config", workload, "--report", report, ...extra]);
+      expect(result.code === 0, result.stderr).toBe(ok);
+      return { report, ...result };
+    };
+    const region = page.getByRole("region", { name: "Upstream MCP conformance" });
+    const verdict = region.getByRole("status", { name: "Upstream verdict" });
+    const failing = region.getByRole("list", { name: "Failing upstream scenarios" });
+    const open = async (report, label) => {
+      if (label) await captureCoverage(page, info, label);
+      await page.goto(pathToFileURL(join(report, "index.html")).href);
+      await expect(page.getByText("Offline report", { exact: true })).toBeVisible();
+    };
+
+    const absent = await run("absent", [], true);
+    await open(absent.report);
+    await expect(region).toHaveCount(0);
+
+    const passing = await results("passing", {
+      "server-initialize": [["server-initialize", "SUCCESS"], ["wire-schema-valid", "SUCCESS"]],
+      "tools-list": [["tools-list", "SUCCESS"], ["tools-hint", "WARNING"], ["tools-optional", "SKIPPED"]],
+    });
+    const passed = await run("passed", ["--assert", "--upstream-conformance", passing], true);
+    expect(passed.stdout).toContain("Upstream conformance (modelcontextprotocol/conformance): PASS");
+    await open(passed.report, "absent");
+    await expect(verdict).toHaveText("pass");
+    await expect(region).toContainText("modelcontextprotocol/conformance");
+    await expect(region.getByRole("definition")).toHaveText(["2/2", "5", "3", "0", "1", "0"]);
+    await expect(failing).toHaveCount(0);
+
+    const broken = await results("failing", {
+      "server-initialize": [["server-initialize", "SUCCESS"]],
+      "tools-call": [["tools-call-echo", "FAILURE"], ["wire-schema-valid", "FAILURE"], ["tools-call-info", "INFO"]],
+    });
+    const failed = await run("failed", ["--assert", "--upstream-conformance", broken], false);
+    expect(failed.stderr).toContain("upstream conformance failed: 1/2 scenarios failed");
+    await open(failed.report, "passed");
+    await expect(verdict).toHaveText("fail");
+    await expect(page.getByRole("status", { name: "Run status" })).toHaveText("failed");
+    await expect(region.getByRole("definition")).toHaveText(["1/2", "4", "1", "2", "0", "1"]);
+    await expect(failing.getByRole("listitem")).toHaveText(["tools-call: tools-call-echo, wire-schema-valid"]);
+    for (const report of [passed.report, failed.report]) {
+      for (const file of ["index.html", "summary.json", "upstream-conformance.json", "junit.xml"]) {
+        expect(await readFile(join(report, file), "utf8")).not.toContain("PRIVATE_UPSTREAM_PAYLOAD");
+      }
+    }
+  } finally {
+    await Promise.all(children.reverse().map(stopChild));
+  }
+});
+
 test("start, receive live metrics, reconnect, stop and reopen the same report offline", async ({ page, context, request }, info) => {
   const children = [];
   const errors = [];

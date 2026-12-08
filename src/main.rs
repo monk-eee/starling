@@ -18,6 +18,7 @@ mod runner;
 mod telemetry;
 #[cfg(test)]
 mod tests;
+mod upstream_conformance;
 
 use std::{future::Future, io::Write as _, net::SocketAddr, path::PathBuf, sync::Arc};
 
@@ -86,12 +87,15 @@ enum Command {
     },
     /// Run a workload and persist a new report bundle.
     Run {
-        /// Require an assert section (or --baseline with baseline rules) before starting the workload.
+        /// Require an assert section, --baseline with baseline rules, or --upstream-conformance results before starting the workload.
         #[arg(long = "assert")]
         require_assert: bool,
         /// Compare against a saved summary.json or report directory; checked before the run starts.
         #[arg(long, value_name = "PATH")]
         baseline: Option<PathBuf>,
+        /// Attach modelcontextprotocol/conformance results (checks.json or its output directory); checked before the run starts.
+        #[arg(long, value_name = "PATH")]
+        upstream_conformance: Option<PathBuf>,
         /// Workload file (alternative to --config).
         #[arg(value_name = "FILE", conflicts_with = "config")]
         workload: Option<PathBuf>,
@@ -301,6 +305,7 @@ async fn execute(scheduler: Scheduler, command: Command, telemetry: Arc<Telemetr
             config,
             require_assert,
             baseline,
+            upstream_conformance,
             workload,
             options,
             auth,
@@ -310,10 +315,18 @@ async fn execute(scheduler: Scheduler, command: Command, telemetry: Arc<Telemetr
             if let Some(path) = &baseline {
                 cfg.baseline = Some(Arc::new(compare::load_baseline(path)?));
             }
+            if let Some(path) = &upstream_conformance {
+                cfg.upstream_conformance = Some(Arc::new(upstream_conformance::load(path)?));
+                cfg.upstream_gate = require_assert;
+            }
             let regression_gate = cfg.baseline.is_some() && cfg.regression.is_some();
-            if require_assert && cfg.acceptance.is_none() && !regression_gate {
+            if require_assert
+                && cfg.acceptance.is_none()
+                && !regression_gate
+                && cfg.upstream_conformance.is_none()
+            {
                 bail!(
-                    "--assert requires an assert section in the workload config, or --baseline with a baseline section"
+                    "--assert requires an assert section in the workload config, or --baseline with a baseline section, or --upstream-conformance results"
                 );
             }
             cfg.resolve_auth()?;
@@ -440,6 +453,9 @@ fn finish(dir: &std::path::Path, frame: &runner::Frame) -> Result<()> {
     }
     if let Some(comparison) = &frame.view.comparison {
         print!("{comparison}");
+    }
+    if let Some(upstream) = &frame.view.upstream_conformance {
+        print!("{upstream}");
     }
     if !frame.view.assertions.is_empty() {
         let passed = frame

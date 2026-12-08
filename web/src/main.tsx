@@ -4,6 +4,7 @@ import { api, preparedRun, terminal, useFeed, type Frame } from "./feed";
 import { Chart, errors, percentiles, throughput } from "./chart";
 import { Conformance, checkReport, type CheckReport } from "./conformance";
 import { BaselineComparison } from "./comparison";
+import { UpstreamPanel } from "./upstream";
 import { Flock } from "./flock";
 import { LoadForm, SettingsSummary, durationLabel, type StartOptions } from "./load-settings";
 import starlingBird from "./assets/starling-bird.webp?inline";
@@ -199,6 +200,7 @@ function Dashboard() {
           .map(([metric, value]) => `${metric} ${metric === "min_requests" ? ">= " : ""}${value}`).join("; ")}</p>}
       </section>}
       {current.comparison && <BaselineComparison data={current.comparison} />}
+      {current.upstream_conformance && <UpstreamPanel data={current.upstream_conformance} />}
       <section className="kpis" aria-label="Run metrics">
         {[
           ["Workload requests", number(current.calls.count, 0), `${number(current.calls.failed, 0)} failed`],

@@ -81,6 +81,11 @@ h2 { font-size: 17px; }
 .badge.passed { color: #74dfc2; } .badge.incomplete { color: #f5d28f; }
 .comparison h2 .badge { margin-left: 10px; font-size: 13px; vertical-align: middle; }
 .comparison .table-wrap + .table-wrap { margin-top: 10px; }
+.badge.pass { color: #74dfc2; } .badge.fail { color: #ffa78f; }
+.upstream h2 .badge { margin-left: 10px; font-size: 13px; vertical-align: middle; }
+.upstream dl { display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 8px 0; }
+.upstream dt { color: #9fb0b8; font-size: 13px; } .upstream dd { margin: 0; font-weight: 600; }
+.upstream ul { margin: 8px 0 0; padding-left: 20px; color: #ffa78f; }
 button, .button { background: #8fe6ca; color: #0c2621; border: 1px solid transparent; font-weight: bold; cursor: pointer; text-decoration: none; }
 button:disabled { opacity: .6; cursor: default; }
 .kpis, .graphs { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
